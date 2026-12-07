@@ -528,7 +528,8 @@ ZPL_IDMAP_IOP_DEFINE(int, zpl_setattr, 2,
 		    zpl_inode_timestamp_truncate(ia->ia_atime, ip));
 
 	cookie = spl_fstrans_mark();
-	error = -zfs_setattr_idmap(ITOZ(ip), vap, 0, cr, idmap);
+	error = -zfs_setattr_idmap(ITOZ(ip), vap, ia->ia_valid & ATTR_FORCE,
+	    cr, idmap);
 	if (!error && (ia->ia_valid & ATTR_MODE))
 		error = zpl_chmod_acl(ip);
 

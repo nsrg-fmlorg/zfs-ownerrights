@@ -208,6 +208,16 @@ secpolicy_vnode_setdac(const cred_t *cr, uid_t owner)
 	if (crgetuid(cr) == owner)
 		return (0);
 
+	return (secpolicy_vnode_setdac_priv(cr, owner));
+}
+
+/*
+ * secpolicy_vnode_setdac() without the owner's own right, for a file whose
+ * ACL has cancelled it with OWNER_RIGHTS@.
+ */
+int
+secpolicy_vnode_setdac_priv(const cred_t *cr, uid_t owner)
+{
 #if defined(CONFIG_USER_NS)
 	if (!kuid_has_mapping(cr->user_ns, SUID_TO_KUID(owner)))
 		return (EPERM);

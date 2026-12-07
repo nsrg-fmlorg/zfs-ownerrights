@@ -1981,6 +1981,7 @@ next:
  *			  If ATTR_XVATTR set, then optional attrs are being set
  *		flags	- ATTR_UTIME set if non-default time values provided.
  *			- ATTR_NOACLCHECK (CIFS context only).
+ *			- ATTR_FORCE, as the kernel gave it to zpl_setattr().
  *		cr	- credentials of caller.
  *		idmap	- idmap of the mount
  *
@@ -2329,6 +2330,27 @@ top:
 			if (err)
 				goto out3;
 			trim_mask |= ATTR_MODE;
+		} else if (!(flags & ATTR_FORCE) &&
+		    zfs_fuid_map_id(zfsvfs, zfs_uid_to_vfsuid(idmap,
+		    zfs_i_user_ns(ip), KUID_TO_SUID(ip->i_uid)), cr,
+		    ZFS_OWNER) == crgetuid(cr) && zfs_acl_owner_rights(zp)) {
+			/*
+			 * OWNER_RIGHTS@ has cancelled the owner's write_acl
+			 * (draft-ietf-nfsv4-acls-update-06 8.4.3), and the
+			 * mode is set under write_acl (8.3.9).  A kernel
+			 * whose setattr_prepare() does not ask
+			 * zpl_permission() has let the owner through.
+			 *
+			 * A change the kernel forces is not the owner's
+			 * chmod: it drops setuid when the file is written,
+			 * and nfsd sets the mode an exclusive create could
+			 * not carry.
+			 */
+			err = secpolicy_vnode_setdac_priv(cr,
+			    KUID_TO_SUID(ip->i_uid));
+			if (err)
+				goto out3;
+			need_policy = TRUE;
 		} else {
 			need_policy = TRUE;
 		}
