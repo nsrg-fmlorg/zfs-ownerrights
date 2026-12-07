@@ -41,7 +41,7 @@ jobs:
           sudo env PATH="$PWD:$PATH" bash .github/ci/linux-nfs4acl.sh 2>&1 | tee $RUNNER_TEMP/out/linux-nfs4acl.log
       - name: OWNER_RIGHTS@
         run: |
-          sudo env PATH="$PWD:$PATH" sh .github/ci/ownerrights-zfs.sh local /var/tmp/zor 2>&1 |
+          sudo env PATH="$PWD:$PATH" NONOWNER_CHMOD=refused sh .github/ci/ownerrights-zfs.sh local /var/tmp/zor 2>&1 |
             tee $RUNNER_TEMP/out/ownerrights-local.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/ownerrights-local.log
       - name: Keep the pools

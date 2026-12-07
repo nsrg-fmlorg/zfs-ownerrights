@@ -101,13 +101,13 @@ if [ $MODE = local ]; then
 	# No entry grants read_acl here, not even the one for EVERYONE@.
 	as root "nfs4_setfacl -s A::OWNER_RIGHTS@:y,A::OWNER@:rwaxtTnNy,A::EVERYONE@:rxtny $T/s/x"
 	nfs4_getfacl $T/s/x | sed 's/^/    /'
-	as m1 "nfs4_getfacl $T/s/x"
+	reads m1 $T/s/x
 	want "read_acl is cancelled as well" "$(nz $R)" refused
 	as m1 "chmod 700 $T/s/x"
 	want "chmod with an entry that grants only synchronize" "$(nz $R)" refused
 	as root "nfs4_setfacl -x 1 $T/s/x"
 	nfs4_getfacl $T/s/x | sed 's/^/    /'
-	as m1 "nfs4_getfacl $T/s/x"
+	reads m1 $T/s/x
 	want "the owner reads the ACL once the entry is removed" "$(nz $R)" 0
 	as m1 "chmod 700 $T/s/x"
 	want "chmod once the entry is removed" "$(nz $R)" 0

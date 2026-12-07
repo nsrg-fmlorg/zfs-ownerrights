@@ -31,6 +31,13 @@ as() {
 	[ -z "$out" ] || echo "$out" | head -3 | sed 's/^/    out: /' | cut -c1-150
 }
 
+# reads <user> <file>: nfs4_getfacl exits 0 even when it could not read, so
+# R is whether it printed an entry.
+reads() {
+	as "$1" "nfs4_getfacl $2"
+	if echo "$out" | grep -q '^[AD]:'; then R=0; else R=1; fi
+}
+
 nproj() { nfs4_getfacl "$1" 2>/dev/null | grep -c ':3000:'; }
 nori() { nfs4_getfacl "$1" 2>/dev/null | grep -c 'OWNER_RIGHTS@'; }
 
@@ -86,13 +93,16 @@ area() {
 	[ $kind != or ] || want "the mode is unchanged" "${ST%% *}" "$M0"
 	try m1 "chmod 666 $f"; want "owner chmod 666" "$(nz $R)" $o
 	try m1 "chmod 777 $f"; want "owner chmod 777" "$(nz $R)" $o
-	a=refused; [ $kind != full ] || a=0
+	# A chmod by someone other than the owner, on the strength of an ACE,
+	# takes a kernel that asks the filesystem (NONOWNER_CHMOD=refused if not).
+	a=refused; [ $kind != full ] || a=${NONOWNER_CHMOD:-0}
 	try m2 "chmod 666 $f"; want "member, not the owner, chmod" "$(nz $R)" $a
 	try m1 "nfs4_setfacl -a A::2003:rw $f"; want "owner adds an ACE" "$(nz $R)" $o
 	try m1 "nfs4_setfacl -s A::OWNER@:rwatTnNcCy,A::GROUP@:rtncy,A::EVERYONE@:rtncy $f"
 	want "owner replaces the ACL" "$(nz $R)" $o
 	[ $kind != or ] || want "the group entry is still there" "$NP" 1
-	try m1 "nfs4_getfacl $f"; want "owner reads the ACL" "$(nz $R)" 0
+	fresh $f; reads m1 $f; want "owner reads the ACL" "$(nz $R)" 0
+	reads m2 $f; want "the other member reads the ACL" "$(nz $R)" 0
 	try m1 "chgrp 3001 $f"; want "owner chgrp to a group of theirs" "$(nz $R)" 0
 	try m1 "echo 1 >> $f"
 	try m1 "cp $W/src $f"
