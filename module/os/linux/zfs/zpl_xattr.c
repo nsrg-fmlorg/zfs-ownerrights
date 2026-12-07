@@ -83,6 +83,8 @@
 #endif
 
 #define	NFS4ACL_XATTR		"system.nfs4_acl"
+/* Provisional; see nfs4acl_port_hides(). */
+#define	NFS4XDACL_XATTR		"system.nfs4_xdacl"
 
 enum xattr_permission {
 	XAPERM_DENY,
@@ -1401,7 +1403,6 @@ static xattr_handler_t zpl_xattr_acl_default_handler = {
  * automatic inheritance, which the acl attribute does not carry.  The name
  * of the new port is provisional.
  */
-#define	NFS4XDACL_XATTR		"system.nfs4_xdacl"
 /* aclflag4 of RFC 8881 6.4.3.2; ACL_AUTO_INHERIT and so on are the same. */
 #define	NFS4XDACL_FLAGS		(ACL_AUTO_INHERIT | ACL_PROTECTED | \
 				ACL_DEFAULTED)
