@@ -5324,16 +5324,14 @@ zfs_netbsd_acl_type_ok(acl_type_t type)
 	return (type == ACL_TYPE_NFS4);
 }
 
+#ifdef ACL_TYPE_NFS4X
 static boolean_t
 zfs_netbsd_acl_type_old(acl_type_t type)
 {
 
-#ifdef ACL_TYPE_NFS4X
 	return (type == ACL_TYPE_NFS4 && !acl_nfs4_extwho);
-#else
-	return (B_FALSE);
-#endif
 }
+#endif
 
 /*
  * NFSv4 ACLs, which NetBSD's struct acl carries as FreeBSD's does; the
