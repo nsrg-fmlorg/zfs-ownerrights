@@ -1,7 +1,7 @@
 name: nfs4acl-typed
 on:
   push:
-    branches: [acl-nfsv4-ci]
+    branches: [linux-ownerrights-ci]
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -10,13 +10,36 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A kernel with the NFSv4 ACL inode operations and OWNER_RIGHTS@,
+          # and the pair from before the change as the control.
+          - name: ownerrights
+            zfs: linux-ownerrights-ci
+            linux: acl-ownerrights-73
+            opt: y
+            expect: 1
+          - name: before
+            zfs: acl-inherit-ci
+            linux: acl-typed-73
+            opt: n
+            expect: 0
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.zfs }}
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+          sparse-checkout: .github/ci
       - name: Packages
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends build-essential bc bison flex \
-            autoconf automake libtool gawk dwarves qemu-system-x86 nfs-kernel-server acl \
+            autoconf automake libtool gawk dwarves qemu-system-x86 nfs-kernel-server acl attr rsync \
             nfs4-acl-tools libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev \
             libssl-dev libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev \
             python3-cffi python3-setuptools python3-pip
@@ -24,23 +47,42 @@ jobs:
           sudo chmod 666 /dev/kvm
       - name: Kernel
         run: |
-          git clone -q --depth 1 -b acl-typed-73 https://github.com/zakinko/linux.git $HOME/linux
+          git clone -q --depth 1 -b ${{ matrix.linux }} https://github.com/zakinko/linux.git $HOME/linux
           cd $HOME/linux
+          git log -1 --format='%H %s'
           vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig) \
-            --configitem CONFIG_MODULES=y --configitem CONFIG_ZLIB_DEFLATE=y --configitem CONFIG_ZLIB_INFLATE=y
+            --configitem CONFIG_MODULES=y --configitem CONFIG_ZLIB_DEFLATE=y --configitem CONFIG_ZLIB_INFLATE=y \
+            --configitem CONFIG_FS_NFS4_ACL_OWNER_RIGHTS=${{ matrix.opt }}
           make -s olddefconfig
+          grep OWNER_RIGHTS .config || true
           make -s -j$(nproc) bzImage modules
       - name: ZFS
         run: |
+          git log -1 --format='%H %s'
           ./autogen.sh
           ./configure --enable-debug --with-config=all \
             --with-linux=$HOME/linux --with-linux-obj=$HOME/linux > configure.log
-          grep NFS4_ACL zfs_config.h || true
-          make -k -s -j$(nproc)
-      - name: Test
+          grep -E 'NFS4_ACL|OWNER_RIGHTS' zfs_config.h || true
+          make -k -s -j$(nproc) 2>&1 | tee build.log
+          if grep -E '(zpl_inode|zpl_xattr|policy|zfs_acl|zfs_vfsops|zfs_vnops_os)\.c:.*(warning|error):' build.log; then exit 1; fi
+      - name: Checks from before the change
         run: |
+          mkdir -p $RUNNER_TEMP/out
           cd $HOME/linux
           vng --run . --user root --cpus 4 --memory 4G --rwdir /tmp \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/nfs4acl-typed.sh $GITHUB_WORKSPACE" 2>&1 | tee /tmp/typed.log
-          grep -q 'PASS:' /tmp/typed.log
-          ! grep -q 'FAIL:' /tmp/typed.log
+            --exec "sh $GITHUB_WORKSPACE/.github/ci/nfs4acl-typed.sh $GITHUB_WORKSPACE" 2>&1 | tee $RUNNER_TEMP/out/typed.log
+          grep -q 'PASS:' $RUNNER_TEMP/out/typed.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/typed.log
+      - name: OWNER_RIGHTS@
+        run: |
+          cd $HOME/linux
+          vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp \
+            --exec "EXPECT=${{ matrix.expect }} sh $GITHUB_WORKSPACE/ci/.github/ci/ownerrights-zfs.sh nfs /run/zor $GITHUB_WORKSPACE" 2>&1 |
+            tee $RUNNER_TEMP/out/ownerrights-nfs.log
+          grep -q 'PASS:' $RUNNER_TEMP/out/ownerrights-nfs.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/ownerrights-nfs.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: typed-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
