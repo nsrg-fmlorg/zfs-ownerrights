@@ -42,7 +42,7 @@ jobs:
             ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null &&
             make -s >/dev/null && mkdir -p $GITHUB_WORKSPACE/.xdtools/bin &&
             for t in nfs4_getfacl nfs4_setfacl; do
-              ./libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+              libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
             done)
           .xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
       - name: Checks from before the change
