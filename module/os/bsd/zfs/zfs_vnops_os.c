@@ -5080,7 +5080,7 @@ zfs_netbsd_setattr(void *v)
 	znode_t *zp = VTOZ(vp);
 	xvattr_t xvap;
 	uint64_t zflags = zp->z_pflags;
-	int error;
+	int error, flags = 0;
 
 	/* What cannot be set. */
 	if (vap->va_type != VNON || vap->va_nlink != (nlink_t)VNOVAL ||
@@ -5149,7 +5149,16 @@ zfs_netbsd_setattr(void *v)
 		xvap.xva_vattr.va_mask |= AT_XVATTR;
 		XVA_SET_REQ(&xvap, XAT_CREATETIME);
 	}
-	return (zfs_setattr(zp, (vattr_t *)&xvap, 0, cred));
+#ifdef VA_NOACLCHECK
+	/*
+	 * A file server in the kernel that has to let a request through
+	 * whatever the ACL says: the NFSv4 server, for the SETATTR after an
+	 * EXCLUSIVE4 create (RFC 8881 6.4.3).  It has checked who is asking.
+	 */
+	if (vap->va_vaflags & VA_NOACLCHECK)
+		flags |= ATTR_NOACLCHECK;
+#endif
+	return (zfs_setattr(zp, (vattr_t *)&xvap, flags, cred));
 }
 
 static int
