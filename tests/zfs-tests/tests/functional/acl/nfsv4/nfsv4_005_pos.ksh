@@ -28,10 +28,18 @@ typeset d=$TESTDIR/dir.5
 function cleanup
 {
 	rm -rf $d
+	restore_tunable NFS4ACL_LEGACY_EXTENDED
 }
 
 log_assert "OWNER_RIGHTS@ takes write_acl and chmod from the owner"
 log_onexit cleanup
+
+# nfs4_setfacl writes system.nfs4_acl, which does not take the entry unless
+# told to.  nfsv4_006_pos has the default.
+tunable_exists NFS4ACL_LEGACY_EXTENDED || \
+	log_unsupported "The kernel decides what system.nfs4_acl carries"
+log_must save_tunable NFS4ACL_LEGACY_EXTENDED
+log_must set_tunable32 NFS4ACL_LEGACY_EXTENDED 1
 
 typeset gid=$(id -g $ZFS_ACL_STAFF1)
 typeset uid2=$(id -u $ZFS_ACL_STAFF2)
