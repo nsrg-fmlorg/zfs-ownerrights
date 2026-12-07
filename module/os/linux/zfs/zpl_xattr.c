@@ -68,6 +68,8 @@
  * largely avoids the issue except in the overflow case.
  */
 
+#include <sys/cmn_err.h>
+#include <sys/dmu_objset.h>
 #include <sys/zfs_znode.h>
 #include <sys/zfs_vfsops.h>
 #include <sys/zfs_vnops.h>
@@ -1522,6 +1524,25 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 		error = -E2BIG;
 	else
 		error = -zfs_setsecattr(ITOZ(ip), vsec, 0, cr);
+
+	/*
+	 * Something that does not know OWNER_RIGHTS@ has rewritten an ACL
+	 * that has it.  The entry is where it was, but whoever looks after
+	 * the dataset may want to know such a program is at work on it: a
+	 * backup made by one does not hold these entries.  Say it once for
+	 * each mount.
+	 */
+	if (error == 0 && kept != 0 && port == NFS4ACL_PORT_ACL &&
+	    atomic_cas_32(&ITOZSB(ip)->z_acl_kept_noted, 0, 1) == 0) {
+		char *name = kmem_alloc(ZFS_MAX_DATASET_NAME_LEN, KM_SLEEP);
+
+		dmu_objset_name(ITOZSB(ip)->z_os, name);
+		cmn_err(CE_NOTE, "%s: an ACL was set through "
+		    "system.nfs4_acl, which does not carry OWNER_RIGHTS@; "
+		    "the entries for it were kept in place (said once per "
+		    "mount)", name);
+		kmem_free(name, ZFS_MAX_DATASET_NAME_LEN);
+	}
 unmark:
 	spl_fstrans_unmark(cookie);
 	crfree(cr);
