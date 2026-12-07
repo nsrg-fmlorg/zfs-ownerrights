@@ -195,7 +195,7 @@ if [ $MODE = local ]; then
 fi
 
 nfsd_up $T $T/s 1
-RAWBACK=0
+RAWBACK=${RAWBACK:-1}
 for v in 4.0 4.1 4.2; do
 	m=$B/m$v; mkdir $m
 	if ! timeout 30 mount -t nfs -o vers=$v,nolock,actimeo=0 127.0.0.1:/s $m; then

@@ -158,6 +158,18 @@ area() {
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after root's chmod" "$NO" 1
 	as root "nfs4_setfacl -a A::2003:r $f"; state $S/f
 	wantraw "root adds an ACE" $R 0
+	as root "nfs4_setfacl -x 1 $f"; state $S/f
+	wantraw "root removes it by index" $R 0
+
+	# NFSv4.0 has only EXCLUSIVE4 for this, and sets the mode afterwards.
+	echo "--- a create with O_EXCL"
+	rm -f $S/x; as m1 "python3 $W/excl.py $C/x"; state $S/x
+	want "O_EXCL create" "$(nz $R)" 0
+	want "the mode asked for" "${ST%% *}" 640
+	[ $kind = stock ] || want "OWNER_RIGHTS@ on the file" "$NO" 1
+	want "the group entry on the file" "$NP" 1
+	as m1 "chmod 600 $C/x"; state $S/x
+	want "the owner's chmod after it" "$(nz $R)" $o
 }
 
 # The members exist by number only.  rpc.mountd looks the groups of a uid up
@@ -185,6 +197,11 @@ prep() {
 	rm -rf $W; mkdir -p $W; chmod 777 $W
 	printf 'xx\n' > $W/src; chmod 644 $W/src; touch -d 2026-01-01 $W/src
 	(cd $W && mkdir tt && cp -p src tt/f && tar cf t.tar -C tt f)
+	cat > $W/excl.py <<'P'
+import os, sys
+os.umask(0o022)
+os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o640))
+P
 	for t in nfs4_setfacl getfattr rsync vi tar setpriv; do
 		command -v $t >/dev/null || echo "MISSING: $t"
 	done

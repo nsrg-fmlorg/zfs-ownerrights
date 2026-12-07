@@ -18,7 +18,7 @@ jobs:
           # and the pair from before the change as the control.
           - name: ownerrights
             zfs: linux-ownerrights-ci
-            linux: acl-ownerrights-73
+            linux: acl-ownerrights-73b
             opt: y
             expect: 1
           - name: before
@@ -78,7 +78,7 @@ jobs:
           cd $HOME/linux
           mkdir -p $RUNNER_TEMP/save
           vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $RUNNER_TEMP/save \
-            --exec "EXPECT=${{ matrix.expect }} SAVE=$RUNNER_TEMP/save sh $GITHUB_WORKSPACE/ci/.github/ci/ownerrights-zfs.sh nfs /run/zor $GITHUB_WORKSPACE" 2>&1 |
+            --exec "EXPECT=${{ matrix.expect }} RAWBACK=${{ matrix.expect }} SAVE=$RUNNER_TEMP/save sh $GITHUB_WORKSPACE/ci/.github/ci/ownerrights-zfs.sh nfs /run/zor $GITHUB_WORKSPACE" 2>&1 |
             tee $RUNNER_TEMP/out/ownerrights-nfs.log
           cp $RUNNER_TEMP/save/or.zstream $RUNNER_TEMP/out/ 2>/dev/null || true
           grep -q 'PASS:' $RUNNER_TEMP/out/ownerrights-nfs.log
