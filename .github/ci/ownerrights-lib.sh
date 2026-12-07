@@ -138,10 +138,10 @@ area() {
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after the text copy back" "$NO" 1
 	echo "--- root writes the raw xattr back"
 	fresh $f
-	v=$(getfattr -e hex -n system.nfs4_acl $f 2>/dev/null |
+	raw=$(getfattr -e hex -n system.nfs4_acl $f 2>/dev/null |
 	    sed -n 's/^system.nfs4_acl=//p')
-	echo "  $(echo "$v" | cut -c1-70)..."
-	setfattr -n system.nfs4_acl -v "$v" $f; R=$?; echo "  rc=$R"
+	echo "  $(echo "$raw" | cut -c1-70)..."
+	setfattr -n system.nfs4_acl -v "$raw" $f; R=$?; echo "  rc=$R"
 	nfs4_getfacl $S/f | sed 's/^/    /'; state $S/f
 	want "raw copy back" $R 0
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after the raw copy back" "$NO" 1
@@ -175,7 +175,6 @@ G
 }
 
 prep() {
-	members
 	rm -rf $W; mkdir -p $W; chmod 777 $W
 	printf 'xx\n' > $W/src; chmod 644 $W/src; touch -d 2026-01-01 $W/src
 	(cd $W && mkdir tt && cp -p src tt/f && tar cf t.tar -C tt f)
@@ -185,6 +184,7 @@ prep() {
 }
 
 nfsd_up() { # export root, then "path fsid" pairs
+	members
 	mount -t tmpfs tmpfs /var/lib/nfs
 	mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/v4recovery
 	touch /var/lib/nfs/etab /var/lib/nfs/rmtab
