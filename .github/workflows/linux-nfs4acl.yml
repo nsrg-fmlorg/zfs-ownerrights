@@ -105,6 +105,7 @@ jobs:
           sudo mkdir -p /var/tmp/zor
           for i in tank unused; do sudo zstd -q -d $RUNNER_TEMP/in/$i.img.zst -o /var/tmp/zor/$i.img; done
           {
+            set +e
             export PATH="$PWD:$PATH"
             echo "--- the pool that has used the feature"
             sudo env PATH="$PATH" zpool import -d /var/tmp/zor tank; echo "import rc=$?"
