@@ -1334,7 +1334,11 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 	return (sa_bulk_update(zp->z_sa_hdl, bulk, count, tx));
 }
 
-static void
+/*
+ * Returns whether, under aclmode=discard, entries for named users or groups
+ * were dropped from an ACL that keeps its OWNER_RIGHTS@.
+ */
+static boolean_t
 zfs_acl_chmod(vtype_t vtype, uint64_t mode, boolean_t split, boolean_t trim,
     boolean_t discard, zfs_acl_t *aclp)
 {
@@ -1350,6 +1354,7 @@ zfs_acl_chmod(vtype_t vtype, uint64_t mode, boolean_t split, boolean_t trim,
 	void 		*zacep;
 	boolean_t	isdir;
 	boolean_t	owner_rights = B_FALSE;
+	boolean_t	dropped = B_FALSE;
 	trivial_acl_t	masks;
 
 	new_count = new_bytes = 0;
@@ -1397,6 +1402,10 @@ zfs_acl_chmod(vtype_t vtype, uint64_t mode, boolean_t split, boolean_t trim,
 				access_mask &= ~OGE_CLEAR;
 			owner_rights = B_TRUE;
 		} else if (discard) {
+			if (entry_type != ACE_OWNER &&
+			    entry_type != OWNING_GROUP &&
+			    entry_type != ACE_EVERYONE)
+				dropped = B_TRUE;
 			continue;
 		}
 		/*
@@ -1475,13 +1484,16 @@ zfs_acl_chmod(vtype_t vtype, uint64_t mode, boolean_t split, boolean_t trim,
 	newnode->z_ace_count = new_count;
 	newnode->z_size = new_bytes;
 	list_insert_tail(&aclp->z_acl, newnode);
+
+	return (owner_rights && dropped);
 }
 
 int
 zfs_acl_chmod_setattr(znode_t *zp, zfs_acl_t **aclp, uint64_t mode)
 {
 	int error = 0;
-	boolean_t discard;
+	boolean_t discard, lost = B_FALSE;
+	zfsvfs_t *zfsvfs = zp->z_zfsvfs;
 
 	mutex_enter(&zp->z_acl_lock);
 	if (zp->z_zfsvfs->z_replay == B_FALSE)
@@ -1494,11 +1506,29 @@ zfs_acl_chmod_setattr(znode_t *zp, zfs_acl_t **aclp, uint64_t mode)
 
 	if (error == 0) {
 		(*aclp)->z_hints = zp->z_pflags & V4_ACL_WIDE_FLAGS;
-		zfs_acl_chmod(ZTOV(zp)->v_type, mode, B_TRUE,
+		lost = zfs_acl_chmod(ZTOV(zp)->v_type, mode, B_TRUE,
 		    (zp->z_zfsvfs->z_acl_mode == ZFS_ACL_GROUPMASK), discard,
 		    *aclp);
 	}
 	mutex_exit(&zp->z_acl_lock);
+
+	/*
+	 * Such a place was set up for a group to share, and the entries that
+	 * let its members in are gone from this object, as aclmode=discard
+	 * says.  Whoever set the property may not have meant that here, so
+	 * say it, once for each mount: a tree of files can be chmod'ed in
+	 * one go.
+	 */
+	if (lost && atomic_cas_32(&zfsvfs->z_acl_discard_noted, 0, 1) == 0) {
+		char *name = kmem_alloc(ZFS_MAX_DATASET_NAME_LEN, KM_SLEEP);
+
+		dmu_objset_name(zfsvfs->z_os, name);
+		cmn_err(CE_NOTE, "%s: a chmod removed the ACL entries of "
+		    "users and groups from an object with an OWNER_RIGHTS@ "
+		    "entry, as aclmode=discard has it; aclmode=passthrough "
+		    "keeps them (said once per mount)", name);
+		kmem_free(name, ZFS_MAX_DATASET_NAME_LEN);
+	}
 
 	return (error);
 }
@@ -1773,8 +1803,8 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 			    zfsvfs->z_acl_inherit != ZFS_ACL_PASSTHROUGH &&
 			    zfsvfs->z_acl_inherit != ZFS_ACL_PASSTHROUGH_X)
 				trim = B_TRUE;
-			zfs_acl_chmod(vap->va_type, acl_ids->z_mode, B_FALSE,
-			    trim, B_FALSE, acl_ids->z_aclp);
+			(void) zfs_acl_chmod(vap->va_type, acl_ids->z_mode,
+			    B_FALSE, trim, B_FALSE, acl_ids->z_aclp);
 		}
 	}
 
