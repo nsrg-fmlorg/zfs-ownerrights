@@ -55,6 +55,7 @@ struct zfsvfs {
 	uint_t		z_acl_mode;	/* acl chmod/mode behavior */
 	uint_t		z_acl_inherit;	/* acl inheritance behavior */
 	uint32_t	z_acl_discard_noted; /* see zfs_acl_chmod_setattr() */
+	uint32_t	z_acl_kept_noted; /* see zfs_netbsd_setacl() */
 	zfs_case_t	z_case;		/* case-sense */
 	boolean_t	z_utf8;		/* utf8-only */
 	int		z_norm;		/* normalization flags */

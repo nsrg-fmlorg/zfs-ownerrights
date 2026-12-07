@@ -5374,7 +5374,8 @@ zfs_netbsd_getacl(void *v)
  * does not change in between.
  */
 static int
-zfs_netbsd_acl_keep(vnode_t *vp, struct acl *aclp, cred_t *cr)
+zfs_netbsd_acl_keep(vnode_t *vp, struct acl *aclp, cred_t *cr,
+    boolean_t *keptp)
 {
 	vsecattr_t vsecattr;
 	struct acl *old;
@@ -5396,8 +5397,10 @@ zfs_netbsd_acl_keep(vnode_t *vp, struct acl *aclp, cred_t *cr)
 	old = kmem_zalloc(sizeof (*old), KM_SLEEP);
 	error = acl_from_aces(old, vsecattr.vsa_aclentp, vsecattr.vsa_aclcnt);
 	kmem_free(vsecattr.vsa_aclentp, vsecattr.vsa_aclentsz);
-	if (error == 0)
+	if (error == 0) {
+		*keptp = acl_nfs4_has_extwho(old);
 		error = acl_nfs4_keep_extwho(old, aclp);
+	}
 	kmem_free(old, sizeof (*old));
 	return (error);
 }
@@ -5438,6 +5441,8 @@ zfs_netbsd_setacl(void *v)
 {
 	struct vop_setacl_args *ap = v;
 	struct acl *aclp = ap->a_aclp;
+	zfsvfs_t *zfsvfs = VTOZ(ap->a_vp)->z_zfsvfs;
+	boolean_t kept = B_FALSE;
 	vsecattr_t vsecattr;
 	int aclbsize, error;
 	void *aaclp;
@@ -5466,7 +5471,8 @@ zfs_netbsd_setacl(void *v)
 	if (zfs_netbsd_acl_type_old(ap->a_type)) {
 		aclp = kmem_alloc(sizeof (*aclp), KM_SLEEP);
 		memcpy(aclp, ap->a_aclp, sizeof (*aclp));
-		error = zfs_netbsd_acl_keep(ap->a_vp, aclp, ap->a_cred);
+		error = zfs_netbsd_acl_keep(ap->a_vp, aclp, ap->a_cred,
+		    &kept);
 		if (error == 0 && aclp->acl_cnt * 2 + 6 > ACL_MAX_ENTRIES)
 			error = SET_ERROR(ENOSPC);
 		if (error != 0) {
@@ -5485,6 +5491,26 @@ zfs_netbsd_setacl(void *v)
 	kmem_free(aaclp, aclbsize);
 	if (aclp != ap->a_aclp)
 		kmem_free(aclp, sizeof (*aclp));
+
+	/*
+	 * Something that does not know OWNER_RIGHTS@ has rewritten an ACL
+	 * that has it.  The entry is still there, but a tool that copies or
+	 * backs up through ACL_TYPE_NFS4 does not carry it either, and
+	 * whoever runs such a tool here should hear of it: once for each
+	 * mount, as a tree of files can be gone over in one go.
+	 */
+	if (error == 0 && kept &&
+	    atomic_cas_32(&zfsvfs->z_acl_kept_noted, 0, 1) == 0) {
+		char *name = kmem_alloc(ZFS_MAX_DATASET_NAME_LEN, KM_SLEEP);
+
+		dmu_objset_name(zfsvfs->z_os, name);
+		cmn_err(CE_NOTE, "%s: an ACL was set by a program that is "
+		    "not shown its OWNER_RIGHTS@ entry (ACL_TYPE_NFS4, or the "
+		    "NFSv4 acl or dacl attribute); the entry was kept, but "
+		    "such a program does not copy it or back it up "
+		    "(said once per mount)", name);
+		kmem_free(name, ZFS_MAX_DATASET_NAME_LEN);
+	}
 	return (error);
 }
 
