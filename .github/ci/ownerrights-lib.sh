@@ -60,6 +60,11 @@ want() { # description, got, wanted
 	if [ "$2" = "$3" ]; then echo "PASS: $LABEL: $1"
 	else echo "FAIL: $LABEL: $1 (got $2, want $3)"; fails=$((fails + 1)); fi
 }
+# nfsd gives ACEs their INHERITED flag in the acl attribute and refuses it
+# coming back (RFC 8881 6.2.1.4.1), so on a filesystem that sets the flag a
+# raw value read over NFS cannot be written again, and nfs4_setfacl -a and -x
+# work on the raw value.  RAWBACK=0 prints those rows without judging them.
+wantraw() { [ "${RAWBACK:-1}" = 1 ] && want "$@" || echo "NOTE: $LABEL: $1: got $2 (not judged)"; }
 nz() { [ "$1" = 0 ] && echo 0 || echo refused; }
 
 fresh() { rm -f "$1"; $(who m1) sh -c "umask 022; echo a > '$1'"; }
@@ -97,7 +102,9 @@ area() {
 	# takes a kernel that asks the filesystem (NONOWNER_CHMOD=refused if not).
 	a=refused; [ $kind != full ] || a=${NONOWNER_CHMOD:-0}
 	try m2 "chmod 666 $f"; want "member, not the owner, chmod" "$(nz $R)" $a
-	try m1 "nfs4_setfacl -a A::2003:rw $f"; want "owner adds an ACE" "$(nz $R)" $o
+	try m1 "nfs4_setfacl -a A::2003:rw $f"
+	if [ $kind = or ]; then want "owner adds an ACE" "$(nz $R)" $o
+	else wantraw "owner adds an ACE" "$(nz $R)" $o; fi
 	try m1 "nfs4_setfacl -s A::OWNER@:rwatTnNcCy,A::GROUP@:rtncy,A::EVERYONE@:rtncy $f"
 	want "owner replaces the ACL" "$(nz $R)" $o
 	[ $kind != or ] || want "the group entry is still there" "$NP" 1
@@ -143,14 +150,14 @@ area() {
 	echo "  $(echo "$raw" | cut -c1-70)..."
 	setfattr -n system.nfs4_acl -v "$raw" $f; R=$?; echo "  rc=$R"
 	nfs4_getfacl $S/f | sed 's/^/    /'; state $S/f
-	want "raw copy back" $R 0
+	wantraw "raw copy back" $R 0
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after the raw copy back" "$NO" 1
 	echo "--- root: chmod 660, then an ACE"
 	fresh $f; as root "chmod 660 $f"; state $S/f
 	want "root chmod" $R 0
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after root's chmod" "$NO" 1
 	as root "nfs4_setfacl -a A::2003:r $f"; state $S/f
-	want "root adds an ACE" $R 0
+	wantraw "root adds an ACE" $R 0
 }
 
 # The members exist by number only.  rpc.mountd looks the groups of a uid up
