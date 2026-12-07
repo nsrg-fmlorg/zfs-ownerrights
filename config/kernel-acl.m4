@@ -233,6 +233,32 @@ AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_WHO_OWNER_RIGHTS], [
 	])
 ])
 
+dnl #
+dnl # The ACL type NFS4ACL_XDACL, which carries the principals RFC 8881
+dnl # does not have, and the kernel's switch for the types that do not.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_NFS4_ACL_XDACL], [
+	ZFS_LINUX_TEST_SRC([nfs4_acl_xdacl], [
+		#include <linux/fs.h>
+		#include <linux/nfs4_acl.h>
+
+		static int flag __attribute__ ((unused)) = SB_I_NFS4XDACL;
+	],[
+		bool hides __attribute__ ((unused)) =
+		    nfs4_acl_type_hides_extended(NFS4ACL_XDACL);
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_XDACL], [
+	AC_MSG_CHECKING([whether NFS4ACL_XDACL exists])
+	ZFS_LINUX_TEST_RESULT([nfs4_acl_xdacl], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE(HAVE_NFS4_ACL_XDACL, 1, [NFS4ACL_XDACL exists])
+	],[
+		AC_MSG_RESULT(no)
+	])
+])
+
 AC_DEFUN([ZFS_AC_KERNEL_SRC_ACL], [
 	ZFS_AC_KERNEL_SRC_POSIX_ACL_EQUIV_MODE_WANTS_UMODE_T
 	ZFS_AC_KERNEL_SRC_POSIX_ACL_TO_XATTR_ALLOC
@@ -240,6 +266,7 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_ACL], [
 	ZFS_AC_KERNEL_SRC_INODE_OPERATIONS_SET_ACL
 	ZFS_AC_KERNEL_SRC_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_OWNER_RIGHTS
+	ZFS_AC_KERNEL_SRC_NFS4_ACL_XDACL
 ])
 
 AC_DEFUN([ZFS_AC_KERNEL_ACL], [
@@ -249,4 +276,5 @@ AC_DEFUN([ZFS_AC_KERNEL_ACL], [
 	ZFS_AC_KERNEL_INODE_OPERATIONS_SET_ACL
 	ZFS_AC_KERNEL_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_NFS4_ACL_WHO_OWNER_RIGHTS
+	ZFS_AC_KERNEL_NFS4_ACL_XDACL
 ])
