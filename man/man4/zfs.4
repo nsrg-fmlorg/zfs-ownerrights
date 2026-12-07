@@ -2835,6 +2835,29 @@ Slow I/O counters can be seen with
 Throttle block allocations in the I/O pipeline.
 This allows for dynamic allocation distribution based on device performance.
 .
+.It Sy zfs_nfs4acl_legacy_extended Ns = Ns 0 Ns | Ns 1 Pq int
+Whether the xattr
+.Sy system.nfs4_acl
+carries the ACL entries for
+.Sy OWNER_RIGHTS@ ,
+a principal RFC 8881 does not define.
+If
+.Sy 0
+.Pq the default ,
+the entries are not shown there and are refused, and an ACL written through
+that xattr keeps the entries the file has, in their places; they are read and
+set through
+.Sy system.nfs4_xdacl .
+A program that does not know the principal can then not lose it by writing
+back what it read.
+If
+.Sy 1 ,
+the entries are in
+.Sy system.nfs4_acl
+like any other, as RFC 8881 has an ACL returned whole and set as given.
+On Linux only, and not on a kernel that has this switch for all file systems
+.Pq Sy fs.nfs4_acl_legacy_extended .
+.
 .It Sy zfs_xattr_compat Ns = Ns 0 Ns | Ns 1 Pq int
 Control the naming scheme used when setting new xattrs in the user namespace.
 If

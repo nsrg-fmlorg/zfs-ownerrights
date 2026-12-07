@@ -255,6 +255,10 @@ zpl_xattr_list(struct dentry *dentry, char *buffer, size_t buffer_size)
 		    sizeof (NFS4ACL_XATTR) - 1);
 		if (error)
 			goto out;
+		error = zpl_xattr_filldir(&xf, NFS4XDACL_XATTR,
+		    sizeof (NFS4XDACL_XATTR) - 1);
+		if (error)
+			goto out;
 	}
 
 	if (zfsvfs->z_use_sa && zp->z_is_sa) {
@@ -1383,6 +1387,150 @@ static xattr_handler_t zpl_xattr_acl_default_handler = {
 #define	NFS4ACL_WHO_MAX		16
 #define	NFS4ACL_OWNER_RIGHTS	"OWNER_RIGHTS@"
 
+/*
+ * A program that does not know OWNER_RIGHTS@ reads an ACL, makes nothing of
+ * the entry, and writes back what it understood: the entry is gone.  So the
+ * ACL comes through two ports.  system.nfs4_acl is the old one: it does not
+ * show the entries of principals RFC 8881 does not have (its table is in
+ * 6.2.1.5), refuses them, and a write through it leaves the ones the file
+ * has where they were.  system.nfs4_xdacl is the new one: the ALLOW and DENY
+ * entries, all of them, set as given, in the form of the dacl of RFC 8881
+ * 6.4.3.2 with its flag word in front.  RFC 8881 6.4.3.2 does the same with
+ * automatic inheritance, which the acl attribute does not carry.  The name
+ * of the new port is provisional.
+ */
+#define	NFS4XDACL_XATTR		"system.nfs4_xdacl"
+/* aclflag4 of RFC 8881 6.4.3.2; ACL_AUTO_INHERIT and so on are the same. */
+#define	NFS4XDACL_FLAGS		(ACL_AUTO_INHERIT | ACL_PROTECTED | \
+				ACL_DEFAULTED)
+
+typedef enum {
+	NFS4ACL_PORT_ACL,
+	NFS4ACL_PORT_XDACL,
+} nfs4acl_port_t;
+
+#ifndef HAVE_NFS4_ACL_XDACL
+/*
+ * 0 is not what RFC 8881 says: there the acl attribute returns every entry
+ * (6.2.1) and an ACL is set as given (6.4.1.2).  It is deliberate, for the
+ * reason above.  1 puts the entries back into system.nfs4_acl.  A kernel
+ * that has the same switch for all filesystems is asked instead.
+ */
+static int zfs_nfs4acl_legacy_extended = 0;
+#endif
+
+static boolean_t
+nfs4acl_port_hides(nfs4acl_port_t port, const ace_t *ace)
+{
+	/* RFC 8881 6.2.2: a dacl has ALLOW and DENY entries only. */
+	if (port == NFS4ACL_PORT_XDACL)
+		return (ace->a_type > ACE_ACCESS_DENIED_ACE_TYPE);
+	if ((ace->a_flags & ACE_TYPE_FLAGS) != ACE_OWNER ||
+	    !(ace->a_flags & ACE_OWNER_RIGHTS))
+		return (B_FALSE);
+#ifdef HAVE_NFS4_ACL_XDACL
+	return (nfs4_acl_type_hides_extended(NFS4ACL_ACL));
+#else
+	return (zfs_nfs4acl_legacy_extended == 0);
+#endif
+}
+
+/* The ACL of @ip as @port shows it.  The caller frees vsa_aclentp. */
+static int
+nfs4acl_port_get(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
+    cred_t *cr)
+{
+	fstrans_cookie_t cookie;
+	ace_t *aces;
+	int error, n = 0;
+
+	vsec->vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES |
+	    VSA_ACE_ACLFLAGS;
+	crhold(cr);
+	cookie = spl_fstrans_mark();
+	error = -zfs_getsecattr(ITOZ(ip), vsec, 0, cr);
+	spl_fstrans_unmark(cookie);
+	crfree(cr);
+	if (error != 0)
+		return (error);
+
+	aces = vsec->vsa_aclentp;
+	for (int i = 0; i < vsec->vsa_aclcnt; i++)
+		if (!nfs4acl_port_hides(port, &aces[i]))
+			aces[n++] = aces[i];
+	vsec->vsa_aclcnt = n;
+	return (0);
+}
+
+/*
+ * Set the ACL of @ip to what came through @port.  The entries the port does
+ * not show stay: each as many of the other entries behind as it was, or at
+ * the end if there are fewer now.  That is a count and not a comparison, so
+ * writing back what was read changes nothing, and nothing is guessed from
+ * what the caller changed.  The inode lock the caller holds keeps the ACL
+ * still between the read and the write.  Frees vsa_aclentp.
+ */
+static int
+nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
+    cred_t *cr)
+{
+	vsecattr_t cur = {
+		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES
+	};
+	ace_t *aces = vsec->vsa_aclentp, *old, *new;
+	fstrans_cookie_t cookie;
+	int error, kept = 0, i, j = 0, n = 0;
+
+	for (i = 0; i < vsec->vsa_aclcnt; i++) {
+		if (nfs4acl_port_hides(port, &aces[i])) {
+			error = -EINVAL;
+			goto out;
+		}
+	}
+
+	crhold(cr);
+	cookie = spl_fstrans_mark();
+	/* Read as the file system: the caller's right to is not at issue. */
+	error = -zfs_getsecattr(ITOZ(ip), &cur, ATTR_NOACLCHECK, cr);
+	if (error != 0)
+		goto unmark;
+	old = cur.vsa_aclentp;
+	for (i = 0; i < cur.vsa_aclcnt; i++)
+		kept += nfs4acl_port_hides(port, &old[i]);
+	if (kept != 0) {
+		new = kmem_zalloc((vsec->vsa_aclcnt + kept) * sizeof (ace_t),
+		    KM_SLEEP);
+		for (i = 0; i < cur.vsa_aclcnt; i++) {
+			if (nfs4acl_port_hides(port, &old[i]))
+				new[n++] = old[i];
+			else if (j < vsec->vsa_aclcnt)
+				new[n++] = aces[j++];
+		}
+		while (j < vsec->vsa_aclcnt)
+			new[n++] = aces[j++];
+		if (vsec->vsa_aclentsz != 0)
+			kmem_free(aces, vsec->vsa_aclentsz);
+		vsec->vsa_aclentp = new;
+		vsec->vsa_aclcnt = n;
+		vsec->vsa_aclentsz = n * sizeof (ace_t);
+	}
+	kmem_free(cur.vsa_aclentp, cur.vsa_aclentsz);
+
+	if (vsec->vsa_aclcnt == 0)
+		error = -EINVAL;
+	else if (vsec->vsa_aclcnt > MAX_ACL_ENTRIES)
+		error = -E2BIG;
+	else
+		error = -zfs_setsecattr(ITOZ(ip), vsec, 0, cr);
+unmark:
+	spl_fstrans_unmark(cookie);
+	crfree(cr);
+out:
+	if (vsec->vsa_aclentsz != 0)
+		kmem_free(vsec->vsa_aclentp, vsec->vsa_aclentsz);
+	return (error);
+}
+
 #ifndef HAVE_IOPS_NFS4_ACL
 static int
 __zpl_xattr_nfs4acl_list(struct inode *ip, char *list, size_t list_size,
@@ -1453,17 +1601,13 @@ nfs4acl_get(const char **p)
 }
 
 static int
-__zpl_xattr_nfs4acl_get(struct inode *ip, const char *name, void *buffer,
-    size_t size)
+nfs4acl_xattr_get(struct inode *ip, nfs4acl_port_t port, const char *name,
+    void *buffer, size_t size)
 {
-	vsecattr_t vsec = {
-		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES
-	};
+	vsecattr_t vsec = { 0 };
 	char who[NFS4ACL_WHO_MAX];
-	fstrans_cookie_t cookie;
-	cred_t *cr = CRED();
 	const ace_t *aces;
-	size_t len = 4;
+	size_t len = port == NFS4ACL_PORT_XDACL ? 8 : 4;
 	char *p = buffer;
 	int error, n;
 
@@ -1472,11 +1616,7 @@ __zpl_xattr_nfs4acl_get(struct inode *ip, const char *name, void *buffer,
 	if (ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4)
 		return (-EOPNOTSUPP);
 
-	crhold(cr);
-	cookie = spl_fstrans_mark();
-	error = -zfs_getsecattr(ITOZ(ip), &vsec, 0, cr);
-	spl_fstrans_unmark(cookie);
-	crfree(cr);
+	error = nfs4acl_port_get(ip, port, &vsec, CRED());
 	if (error != 0)
 		return (error);
 
@@ -1498,6 +1638,8 @@ __zpl_xattr_nfs4acl_get(struct inode *ip, const char *name, void *buffer,
 		goto out;
 	}
 
+	if (port == NFS4ACL_PORT_XDACL)
+		nfs4acl_put(&p, vsec.vsa_aclflags & NFS4XDACL_FLAGS);
 	nfs4acl_put(&p, vsec.vsa_aclcnt);
 	for (int i = 0; i < vsec.vsa_aclcnt; i++) {
 		n = nfs4acl_who(&aces[i], who);
@@ -1514,7 +1656,22 @@ out:
 	kmem_free(vsec.vsa_aclentp, vsec.vsa_aclentsz);
 	return (error);
 }
+
+static int
+__zpl_xattr_nfs4acl_get(struct inode *ip, const char *name, void *buffer,
+    size_t size)
+{
+	return (nfs4acl_xattr_get(ip, NFS4ACL_PORT_ACL, name, buffer, size));
+}
 ZPL_XATTR_GET_WRAPPER(zpl_xattr_nfs4acl_get);
+
+static int
+__zpl_xattr_nfs4xdacl_get(struct inode *ip, const char *name, void *buffer,
+    size_t size)
+{
+	return (nfs4acl_xattr_get(ip, NFS4ACL_PORT_XDACL, name, buffer, size));
+}
+ZPL_XATTR_GET_WRAPPER(zpl_xattr_nfs4xdacl_get);
 
 static int
 nfs4acl_parse_who(const char *who, uint32_t len, ace_t *ace)
@@ -1602,13 +1759,10 @@ nfs4acl_parse(const char *p, size_t size, ace_t *aces, uint32_t count)
 }
 
 static int
-__zpl_xattr_nfs4acl_set(zidmap_t *idmap, struct inode *ip, const char *name,
-    const void *value, size_t size, int flags)
+nfs4acl_xattr_set(zidmap_t *idmap, struct inode *ip, nfs4acl_port_t port,
+    const char *name, const void *value, size_t size)
 {
-	(void) flags;
 	vsecattr_t vsec = { .vsa_mask = VSA_ACE };
-	fstrans_cookie_t cookie;
-	cred_t *cr = CRED();
 	const char *p = value;
 	uint32_t count;
 	int error;
@@ -1618,56 +1772,92 @@ __zpl_xattr_nfs4acl_set(zidmap_t *idmap, struct inode *ip, const char *name,
 	if (ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4 || value == NULL ||
 	    idmap != zfs_init_idmap)
 		return (-EOPNOTSUPP);
+	if (port == NFS4ACL_PORT_XDACL) {
+		if (size < sizeof (uint32_t))
+			return (-EINVAL);
+		vsec.vsa_aclflags = nfs4acl_get(&p);
+		if (vsec.vsa_aclflags & ~NFS4XDACL_FLAGS)
+			return (-EINVAL);
+		vsec.vsa_mask |= VSA_ACE_ACLFLAGS;
+		size -= sizeof (uint32_t);
+	}
 	if (size < sizeof (uint32_t))
 		return (-EINVAL);
 
 	count = nfs4acl_get(&p);
-	if (count == 0)
-		return (-EINVAL);
 	if (count > MAX_ACL_ENTRIES)
 		return (-E2BIG);
 
+	/* With nothing left to keep, an empty ACL is refused further on. */
 	vsec.vsa_aclcnt = count;
 	vsec.vsa_aclentsz = count * sizeof (ace_t);
-	vsec.vsa_aclentp = kmem_zalloc(vsec.vsa_aclentsz, KM_SLEEP);
+	if (count != 0)
+		vsec.vsa_aclentp = kmem_zalloc(vsec.vsa_aclentsz, KM_SLEEP);
 
 	error = nfs4acl_parse(p, size - sizeof (uint32_t), vsec.vsa_aclentp,
 	    count);
-	if (error == 0) {
-		crhold(cr);
-		cookie = spl_fstrans_mark();
-		error = -zfs_setsecattr(ITOZ(ip), &vsec, 0, cr);
-		spl_fstrans_unmark(cookie);
-		crfree(cr);
+	if (error != 0) {
+		if (count != 0)
+			kmem_free(vsec.vsa_aclentp, vsec.vsa_aclentsz);
+		return (error);
 	}
+	return (nfs4acl_port_set(ip, port, &vsec, CRED()));
+}
 
-	kmem_free(vsec.vsa_aclentp, vsec.vsa_aclentsz);
-	return (error);
+static int
+__zpl_xattr_nfs4acl_set(zidmap_t *idmap, struct inode *ip, const char *name,
+    const void *value, size_t size, int flags)
+{
+	(void) flags;
+	return (nfs4acl_xattr_set(idmap, ip, NFS4ACL_PORT_ACL, name, value,
+	    size));
 }
 ZPL_XATTR_SET_WRAPPER(zpl_xattr_nfs4acl_set);
 
+static int
+__zpl_xattr_nfs4xdacl_set(zidmap_t *idmap, struct inode *ip, const char *name,
+    const void *value, size_t size, int flags)
+{
+	(void) flags;
+	return (nfs4acl_xattr_set(idmap, ip, NFS4ACL_PORT_XDACL, name, value,
+	    size));
+}
+ZPL_XATTR_SET_WRAPPER(zpl_xattr_nfs4xdacl_set);
+
 #else
+/* The port an ACL type of the kernel comes through, if ZFS has it. */
+static boolean_t
+nfs4acl_type_port(enum nfs4_acl_type type, nfs4acl_port_t *port)
+{
+	switch (type) {
+	case NFS4ACL_ACL:
+		*port = NFS4ACL_PORT_ACL;
+		return (B_TRUE);
+#ifdef HAVE_NFS4_ACL_XDACL
+	case NFS4ACL_XDACL:
+		*port = NFS4ACL_PORT_XDACL;
+		return (B_TRUE);
+#endif
+	default:
+		return (B_FALSE);
+	}
+}
+
 struct nfs4_acl *
 zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 {
-	vsecattr_t vsec = {
-		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES
-	};
+	vsecattr_t vsec = { 0 };
 	struct inode *ip = d_inode(dentry);
-	fstrans_cookie_t cookie;
 	struct nfs4_acl *acl;
-	cred_t *cr = CRED();
+	nfs4acl_port_t port;
 	const ace_t *aces;
 	int error;
 
-	if (type != NFS4ACL_ACL || ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4)
+	if (ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
+	    !nfs4acl_type_port(type, &port))
 		return (ERR_PTR(-EOPNOTSUPP));
 
-	crhold(cr);
-	cookie = spl_fstrans_mark();
-	error = -zfs_getsecattr(ITOZ(ip), &vsec, 0, cr);
-	spl_fstrans_unmark(cookie);
-	crfree(cr);
+	error = nfs4acl_port_get(ip, port, &vsec, CRED());
 	if (error != 0)
 		return (ERR_PTR(error));
 
@@ -1677,6 +1867,8 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 		acl = ERR_PTR(-ENOMEM);
 		goto out;
 	}
+	if (port == NFS4ACL_PORT_XDACL)
+		acl->flag = vsec.vsa_aclflags & NFS4XDACL_FLAGS;
 	acl->naces = vsec.vsa_aclcnt;
 	aces = vsec.vsa_aclentp;
 	for (int i = 0; i < vsec.vsa_aclcnt; i++) {
@@ -1734,21 +1926,28 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 {
 	vsecattr_t vsec = { .vsa_mask = VSA_ACE };
 	struct inode *ip = d_inode(dentry);
-	fstrans_cookie_t cookie;
-	cred_t *cr = CRED();
-	ace_t *aces;
+	nfs4acl_port_t port;
+	ace_t *aces = NULL;
 	int error = 0;
 
-	if (type != NFS4ACL_ACL || ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4)
+	if (ITOZSB(ip)->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
+	    !nfs4acl_type_port(type, &port))
 		return (-EOPNOTSUPP);
-	if (acl->naces == 0)
-		return (-EINVAL);
 	if (acl->naces > MAX_ACL_ENTRIES)
 		return (-E2BIG);
+	if (port == NFS4ACL_PORT_XDACL) {
+		if (acl->flag & ~NFS4XDACL_FLAGS)
+			return (-EINVAL);
+		vsec.vsa_aclflags = acl->flag;
+		vsec.vsa_mask |= VSA_ACE_ACLFLAGS;
+	}
 
+	/* With nothing left to keep, an empty ACL is refused further on. */
 	vsec.vsa_aclcnt = acl->naces;
 	vsec.vsa_aclentsz = acl->naces * sizeof (ace_t);
-	vsec.vsa_aclentp = aces = kmem_zalloc(vsec.vsa_aclentsz, KM_SLEEP);
+	if (acl->naces != 0)
+		aces = kmem_zalloc(vsec.vsa_aclentsz, KM_SLEEP);
+	vsec.vsa_aclentp = aces;
 
 	for (int i = 0; i < acl->naces && error == 0; i++) {
 		const struct nfs4_ace *ace = &acl->aces[i];
@@ -1790,16 +1989,12 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 			break;
 		}
 	}
-	if (error == 0) {
-		crhold(cr);
-		cookie = spl_fstrans_mark();
-		error = -zfs_setsecattr(ITOZ(ip), &vsec, 0, cr);
-		spl_fstrans_unmark(cookie);
-		crfree(cr);
+	if (error != 0) {
+		if (acl->naces != 0)
+			kmem_free(aces, vsec.vsa_aclentsz);
+		return (error);
 	}
-
-	kmem_free(vsec.vsa_aclentp, vsec.vsa_aclentsz);
-	return (error);
+	return (nfs4acl_port_set(ip, port, &vsec, CRED()));
 }
 #endif /* HAVE_IOPS_NFS4_ACL */
 
@@ -1809,6 +2004,13 @@ static xattr_handler_t zpl_xattr_nfs4acl_handler = {
 	.list	= zpl_xattr_nfs4acl_list,
 	.get	= zpl_xattr_nfs4acl_get,
 	.set	= zpl_xattr_nfs4acl_set,
+};
+
+static xattr_handler_t zpl_xattr_nfs4xdacl_handler = {
+	.name	= NFS4XDACL_XATTR,
+	.list	= zpl_xattr_nfs4acl_list,
+	.get	= zpl_xattr_nfs4xdacl_get,
+	.set	= zpl_xattr_nfs4xdacl_set,
 };
 #endif
 
@@ -1822,6 +2024,7 @@ xattr_handler_t *zpl_xattr_handlers[] = {
 #endif /* CONFIG_FS_POSIX_ACL */
 #ifndef HAVE_IOPS_NFS4_ACL
 	&zpl_xattr_nfs4acl_handler,
+	&zpl_xattr_nfs4xdacl_handler,
 #endif
 	NULL
 };
@@ -1854,6 +2057,8 @@ zpl_xattr_handler(const char *name)
 #ifndef HAVE_IOPS_NFS4_ACL
 	if (strcmp(name, NFS4ACL_XATTR) == 0)
 		return (&zpl_xattr_nfs4acl_handler);
+	if (strcmp(name, NFS4XDACL_XATTR) == 0)
+		return (&zpl_xattr_nfs4xdacl_handler);
 #endif
 
 	return (NULL);
@@ -1990,3 +2195,8 @@ zpl_posix_acl_release_impl(struct posix_acl *acl)
 
 ZFS_MODULE_PARAM(zfs, zfs_, xattr_compat, INT, ZMOD_RW,
 	"Use legacy ZFS xattr naming for writing new user namespace xattrs");
+
+#ifndef HAVE_NFS4_ACL_XDACL
+ZFS_MODULE_PARAM(zfs, zfs_, nfs4acl_legacy_extended, INT, ZMOD_RW,
+	"Show and take OWNER_RIGHTS@ in system.nfs4_acl as well");
+#endif

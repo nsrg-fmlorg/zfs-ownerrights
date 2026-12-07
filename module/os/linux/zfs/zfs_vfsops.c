@@ -161,12 +161,21 @@ acltype_changed_cb(void *arg, uint64_t newval)
 #ifdef HAVE_IOPS_NFS4_ACL
 	zfsvfs->z_sb->s_iflags &= ~SB_I_NFS4ACL;
 #endif
+#ifdef HAVE_NFS4_ACL_XDACL
+	zfsvfs->z_sb->s_iflags &= ~SB_I_NFS4XDACL;
+#endif
 	switch (newval) {
 	case ZFS_ACLTYPE_NFSV4:
 		zfsvfs->z_acl_type = ZFS_ACLTYPE_NFSV4;
 		zfsvfs->z_sb->s_flags &= ~SB_POSIXACL;
 #ifdef HAVE_IOPS_NFS4_ACL
 		zfsvfs->z_sb->s_iflags |= SB_I_NFS4ACL;
+#endif
+#ifdef HAVE_NFS4_ACL_XDACL
+		/* Where the pool can hold the entries the type is for. */
+		if (spa_feature_is_enabled(dmu_objset_spa(zfsvfs->z_os),
+		    SPA_FEATURE_ACL_OWNER_RIGHTS))
+			zfsvfs->z_sb->s_iflags |= SB_I_NFS4XDACL;
 #endif
 		break;
 	case ZFS_ACLTYPE_OFF:
