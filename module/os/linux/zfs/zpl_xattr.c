@@ -1372,13 +1372,16 @@ static xattr_handler_t zpl_xattr_acl_default_handler = {
  * are those of nfsace4 (6.2.1.1, 6.2.1.3, 6.2.1.4), less the retention bits
  * ZFS has no place for.  There is no idmapper here: who is OWNER@, GROUP@,
  * EVERYONE@ or a number in the caller's user namespace; the other special
- * identifiers of 6.2.1.5 cannot be stored.  A mount's idmapping
+ * identifiers of 6.2.1.5 cannot be stored.  OWNER_RIGHTS@ is not one of
+ * those: it is from draft-ietf-nfsv4-acls-update-06 8.4.3, and is stored as
+ * an owner@ entry with ACE_OWNER_RIGHTS.  A mount's idmapping
  * does not reach the get handler, so ids read on an idmapped mount are those
  * of the file system, and setting is refused rather than storing the wrong
  * id.
  */
 #define	NFS4ACL_FLAGS		0xff
 #define	NFS4ACL_WHO_MAX		16
+#define	NFS4ACL_OWNER_RIGHTS	"OWNER_RIGHTS@"
 
 #ifndef HAVE_IOPS_NFS4_ACL
 static int
@@ -1395,6 +1398,9 @@ nfs4acl_who(const ace_t *ace, char *who)
 {
 	switch (ace->a_flags & ACE_TYPE_FLAGS) {
 	case ACE_OWNER:
+		if (ace->a_flags & ACE_OWNER_RIGHTS)
+			return (scnprintf(who, NFS4ACL_WHO_MAX,
+			    NFS4ACL_OWNER_RIGHTS));
 		return (scnprintf(who, NFS4ACL_WHO_MAX, "OWNER@"));
 	case ACE_GROUP | ACE_IDENTIFIER_GROUP:
 		return (scnprintf(who, NFS4ACL_WHO_MAX, "GROUP@"));
@@ -1519,6 +1525,13 @@ nfs4acl_parse_who(const char *who, uint32_t len, ace_t *ace)
 	if (len == 6 && memcmp(who, "OWNER@", 6) == 0) {
 		ace->a_flags = (ace->a_flags & ~ACE_IDENTIFIER_GROUP) |
 		    ACE_OWNER;
+		ace->a_who = -1;
+		return (0);
+	}
+	if (len == sizeof (NFS4ACL_OWNER_RIGHTS) - 1 &&
+	    memcmp(who, NFS4ACL_OWNER_RIGHTS, len) == 0) {
+		ace->a_flags = (ace->a_flags & ~ACE_IDENTIFIER_GROUP) |
+		    ACE_OWNER | ACE_OWNER_RIGHTS;
 		ace->a_who = -1;
 		return (0);
 	}
@@ -1675,6 +1688,20 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 		switch (aces[i].a_flags & ACE_TYPE_FLAGS) {
 		case ACE_OWNER:
 			ace->whotype = NFS4_ACL_WHO_OWNER;
+			if (!(aces[i].a_flags & ACE_OWNER_RIGHTS))
+				break;
+#ifdef HAVE_NFS4_ACL_WHO_OWNER_RIGHTS
+			ace->whotype = NFS4_ACL_WHO_OWNER_RIGHTS;
+#else
+			/*
+			 * This kernel has no such principal.  Shown as
+			 * OWNER@ it would be written back as one, so give
+			 * the name, which zpl_set_nfs4_acl() refuses.
+			 */
+			ace->whotype = NFS4_ACL_WHO_STRING;
+			ace->who_str = NFS4ACL_OWNER_RIGHTS;
+			ace->who_strlen = sizeof (NFS4ACL_OWNER_RIGHTS) - 1;
+#endif
 			break;
 		case ACE_GROUP | ACE_IDENTIFIER_GROUP:
 			ace->whotype = NFS4_ACL_WHO_GROUP;
@@ -1740,6 +1767,11 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 		case NFS4_ACL_WHO_OWNER:
 			aces[i].a_flags |= ACE_OWNER;
 			break;
+#ifdef HAVE_NFS4_ACL_WHO_OWNER_RIGHTS
+		case NFS4_ACL_WHO_OWNER_RIGHTS:
+			aces[i].a_flags |= ACE_OWNER | ACE_OWNER_RIGHTS;
+			break;
+#endif
 		case NFS4_ACL_WHO_GROUP:
 			aces[i].a_flags |= ACE_GROUP | ACE_IDENTIFIER_GROUP;
 			break;

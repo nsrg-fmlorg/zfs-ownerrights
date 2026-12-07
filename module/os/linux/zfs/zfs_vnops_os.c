@@ -2329,6 +2329,21 @@ top:
 			if (err)
 				goto out3;
 			trim_mask |= ATTR_MODE;
+		} else if (zfs_fuid_map_id(zfsvfs, zfs_uid_to_vfsuid(idmap,
+		    zfs_i_user_ns(ip), KUID_TO_SUID(ip->i_uid)), cr,
+		    ZFS_OWNER) == crgetuid(cr) && zfs_acl_owner_rights(zp)) {
+			/*
+			 * OWNER_RIGHTS@ has cancelled the owner's write_acl
+			 * (draft-ietf-nfsv4-acls-update-06 8.4.3), and the
+			 * mode is set under write_acl (8.3.9).  A kernel
+			 * whose setattr_prepare() does not ask
+			 * zpl_permission() has let the owner through.
+			 */
+			err = secpolicy_vnode_setdac_priv(cr,
+			    KUID_TO_SUID(ip->i_uid));
+			if (err)
+				goto out3;
+			need_policy = TRUE;
 		} else {
 			need_policy = TRUE;
 		}
