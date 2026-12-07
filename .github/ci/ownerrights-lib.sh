@@ -26,9 +26,9 @@ who() {
 
 # as <user> <command>: R is the exit status.
 as() {
-	o=$(HOME=/run timeout 60 $(who $1) sh -c "$2" 2>&1 </dev/null); R=$?
+	out=$(HOME=/run timeout 60 $(who $1) sh -c "$2" 2>&1 </dev/null); R=$?
 	echo "  rc=$R $1: $2" | cut -c1-140
-	[ -z "$o" ] || echo "$o" | head -3 | sed 's/^/    out: /' | cut -c1-150
+	[ -z "$out" ] || echo "$out" | head -3 | sed 's/^/    out: /' | cut -c1-150
 }
 
 nproj() { nfs4_getfacl "$1" 2>/dev/null | grep -c ':3000:'; }
