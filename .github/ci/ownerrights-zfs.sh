@@ -5,6 +5,12 @@
 #                                     loaded and zpool and zfs are on PATH
 #   ownerrights-zfs.sh nfs DIR BUILD  inside the VM: load the module from
 #                                     BUILD, then nfsd and each NFSv4 version
+#   ownerrights-zfs.sh recv DIR BUILD STREAM
+#                                     inside a VM whose kernel has the ACL
+#                                     operations but not the principal:
+#                                     receive a dataset that has the entry
+#
+# With SAVE set, "nfs" leaves a stream of its dataset there for "recv".
 #
 # DIR takes the pool images; "local" leaves them there, exported, for the
 # job that imports them with the module from before the change.
@@ -16,7 +22,7 @@ EXPECT=${EXPECT:-1}
 uname -r
 echo "EXPECT=$EXPECT"
 
-if [ $MODE = nfs ]; then
+if [ $MODE != local ]; then
 	Z=$3
 	PATH=$Z:$PATH
 	insmod $Z/module/spl.ko || { echo "FAIL: spl"; exit 1; }
@@ -31,6 +37,39 @@ feat() { zpool get -H -o value feature@acl_owner_rights $1; }
 
 truncate -s 512M $B/tank.img
 zpool create -f -m $T tank $B/tank.img || { echo "FAIL: pool"; exit 1; }
+
+if [ $MODE = recv ]; then
+	LABEL="kernel without the principal"
+	zfs recv -o acltype=nfsv4 -o aclmode=passthrough -o aclinherit=passthrough \
+	    -o xattr=sa tank/r < $4; R=$?; echo "  recv rc=$R"
+	want "the stream is received" $R 0
+	zpool sync tank; echo "  feature: $(feat tank)"
+	d=$T/r/or; f=$d/n
+	ls -ln $d
+	nfs4_getfacl $d | sed 's/^/    /'
+	nfs4_getfacl $f | sed 's/^/    /'
+	want "the entry is shown by name" "$(nori $f)" 1
+	as m1 "chmod 600 $f"; want "owner chmod" "$(nz $R)" refused
+	as m1 "nfs4_setfacl -a A::2003:r $f"; want "owner adds an ACE" "$(nz $R)" refused
+	as m2 "echo 2 >> $f"; want "the other member writes" "$(nz $R)" 0
+	nfs4_getfacl $f > $W/acl.txt
+	as root "nfs4_setfacl -S $W/acl.txt $f"
+	want "the copy back is refused, not stored as OWNER@" "$(nz $R)" refused
+	want "the entry is still there" "$(nori $f)" 1
+	: > $T/r/new
+	as root "nfs4_setfacl -a A::OWNER_RIGHTS@:c $T/r/new"
+	want "the entry cannot be set" "$(nz $R)" refused
+	as root "chmod 660 $f"; want "root chmod" "$(nz $R)" 0
+	want "the entry after root's chmod" "$(nori $f)" 1
+	as m1 "umask 022; echo a > $d/new"
+	nfs4_getfacl $d/new | sed 's/^/    /'
+	want "a new file inherits the entry" "$(nori $d/new)" 1
+	as m1 "chmod 600 $d/new"; want "owner chmod on the new file" "$(nz $R)" refused
+	echo "fails=$fails"
+	echo "PASS: the checks ran"
+	exit 0
+fi
+
 LABEL="feature"
 echo "feature after zpool create: $(feat tank)"
 want "enabled on a new pool" "$(feat tank)" enabled
@@ -42,6 +81,11 @@ chmod 755 $T/s $T/d
 
 area "zfs local or" $T/s/or $T/s/or or
 zpool sync tank
+if [ -n "${SAVE:-}" ]; then
+	zfs snapshot tank/s@or
+	zfs send tank/s@or > $SAVE/or.zstream
+	ls -l $SAVE/or.zstream
+fi
 LABEL="feature"
 echo "feature after the first OWNER_RIGHTS@: $(feat tank)"
 want "active once an ACL has the entry" "$(feat tank)" active
