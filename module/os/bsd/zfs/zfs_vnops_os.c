@@ -3854,6 +3854,24 @@ zfs_pathconf(vnode_t *vp, int cmd, ulong_t *valp, cred_t *cr,
 		zfs_exit(zfsvfs, FTAG);
 		return (0);
 
+#ifdef _PC_ACL_NFS4X
+	/*
+	 * ACL_TYPE_NFS4X, where it has something to carry that
+	 * ACL_TYPE_NFS4 does not: OWNER_RIGHTS@ can be stored once the
+	 * pool has the feature (see zfs_vsec_2_aclp()).
+	 */
+	case _PC_ACL_NFS4X:
+		zp = VTOZ(vp);
+		zfsvfs = zp->z_zfsvfs;
+		if ((error = zfs_enter_verify_zp(zfsvfs, zp, FTAG)) != 0)
+			return (error);
+		*valp = zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 &&
+		    spa_feature_is_enabled(dmu_objset_spa(zfsvfs->z_os),
+		    SPA_FEATURE_ACL_OWNER_RIGHTS) ? 1 : 0;
+		zfs_exit(zfsvfs, FTAG);
+		return (0);
+#endif
+
 	case _PC_ACL_PATH_MAX:
 		*valp = ACL_MAX_ENTRIES;
 		return (0);
@@ -5286,6 +5304,38 @@ zfs_netbsd_ioctl(void *v)
 }
 
 /*
+ * A kernel with ACL_TYPE_NFS4X has two types for an NFSv4 ACL.  Under
+ * ACL_TYPE_NFS4, unless vfs.generic.acl_nfs4_extwho is set, the caller is
+ * taken to know only the special identifiers of RFC 8881 6.2.1.5: it is
+ * not shown the entries of any other, which is OWNER_RIGHTS@
+ * (draft-ietf-nfsv4-acls-update-06 8.4.3), and what it sets leaves them
+ * in place.  See acl_nfs4_extwho in the kernel's subr_acl_nfs4.c.  This
+ * is the one place where they are left out and put back, for system
+ * calls and for a file server in the kernel alike.
+ */
+static boolean_t
+zfs_netbsd_acl_type_ok(acl_type_t type)
+{
+
+#ifdef ACL_TYPE_NFS4X
+	if (type == ACL_TYPE_NFS4X)
+		return (B_TRUE);
+#endif
+	return (type == ACL_TYPE_NFS4);
+}
+
+static boolean_t
+zfs_netbsd_acl_type_old(acl_type_t type)
+{
+
+#ifdef ACL_TYPE_NFS4X
+	return (type == ACL_TYPE_NFS4 && !acl_nfs4_extwho);
+#else
+	return (B_FALSE);
+#endif
+}
+
+/*
  * NFSv4 ACLs, which NetBSD's struct acl carries as FreeBSD's does; the
  * POSIX.1e kind ZFS does not keep.
  */
@@ -5296,7 +5346,7 @@ zfs_netbsd_getacl(void *v)
 	vsecattr_t vsecattr;
 	int error;
 
-	if (ap->a_type != ACL_TYPE_NFS4)
+	if (!zfs_netbsd_acl_type_ok(ap->a_type))
 		return (SET_ERROR(EINVAL));
 	vsecattr.vsa_mask = VSA_ACE | VSA_ACECNT;
 	if ((error = zfs_getsecattr(VTOZ(ap->a_vp), &vsecattr, 0,
@@ -5306,8 +5356,52 @@ zfs_netbsd_getacl(void *v)
 	    vsecattr.vsa_aclcnt);
 	if (vsecattr.vsa_aclentp != NULL)
 		kmem_free(vsecattr.vsa_aclentp, vsecattr.vsa_aclentsz);
+#ifdef ACL_TYPE_NFS4X
+	if (error == 0 && zfs_netbsd_acl_type_old(ap->a_type))
+		acl_nfs4_strip_extwho(ap->a_aclp);
+#endif
 	return (error);
 }
+
+#ifdef ACL_TYPE_NFS4X
+/*
+ * For an ACL set as ACL_TYPE_NFS4: put the entries the caller was not
+ * shown back into aclp, where acl_nfs4_keep_extwho() has them go.  The
+ * ACL there is now is read as the file system itself, since it is not
+ * the caller who is to see it; the caller's right to set one is checked
+ * by zfs_setacl() as ever.  The vnode is locked exclusively from here to
+ * there (zfs_setacl() and zfs_acl_chmod_setattr() assert it), so the ACL
+ * does not change in between.
+ */
+static int
+zfs_netbsd_acl_keep(vnode_t *vp, struct acl *aclp, cred_t *cr)
+{
+	vsecattr_t vsecattr;
+	struct acl *old;
+	int error;
+
+	/* RFC 8881 6.2.1.5 has no such who; a caller that knows better. */
+	if (acl_nfs4_has_extwho(aclp))
+		return (SET_ERROR(EINVAL));
+	vsecattr.vsa_mask = VSA_ACE | VSA_ACECNT;
+	if ((error = zfs_getsecattr(VTOZ(vp), &vsecattr, ATTR_NOACLCHECK,
+	    cr)) != 0)
+		return (error);
+	/* acl_from_aces() refuses an ACL of no entries; nothing to keep. */
+	if (vsecattr.vsa_aclcnt == 0) {
+		if (vsecattr.vsa_aclentp != NULL)
+			kmem_free(vsecattr.vsa_aclentp, vsecattr.vsa_aclentsz);
+		return (0);
+	}
+	old = kmem_zalloc(sizeof (*old), KM_SLEEP);
+	error = acl_from_aces(old, vsecattr.vsa_aclentp, vsecattr.vsa_aclcnt);
+	kmem_free(vsecattr.vsa_aclentp, vsecattr.vsa_aclentsz);
+	if (error == 0)
+		error = acl_nfs4_keep_extwho(old, aclp);
+	kmem_free(old, sizeof (*old));
+	return (error);
+}
+#endif
 
 /*
  * acl_nfs4_check() in the kernel refuses any tag it does not know, and
@@ -5343,33 +5437,54 @@ static int
 zfs_netbsd_setacl(void *v)
 {
 	struct vop_setacl_args *ap = v;
+	struct acl *aclp = ap->a_aclp;
 	vsecattr_t vsecattr;
 	int aclbsize, error;
 	void *aaclp;
 
-	if (ap->a_type != ACL_TYPE_NFS4)
+	if (!zfs_netbsd_acl_type_ok(ap->a_type))
 		return (SET_ERROR(EINVAL));
-	if (ap->a_aclp == NULL)
+	if (aclp == NULL)
 		return (SET_ERROR(EINVAL));
-	if (ap->a_aclp->acl_cnt < 1 || ap->a_aclp->acl_cnt > MAX_ACL_ENTRIES)
+	if (aclp->acl_cnt < 1 || aclp->acl_cnt > MAX_ACL_ENTRIES)
 		return (SET_ERROR(EINVAL));
 	/*
 	 * chmod(2) may split each entry in two and add six, which must
 	 * still fit.
 	 */
-	if (ap->a_aclp->acl_cnt * 2 + 6 > ACL_MAX_ENTRIES)
+	if (aclp->acl_cnt * 2 + 6 > ACL_MAX_ENTRIES)
 		return (SET_ERROR(ENOSPC));
-	if ((error = zfs_netbsd_acl_check(ap->a_aclp,
+	if ((error = zfs_netbsd_acl_check(aclp,
 	    ap->a_vp->v_type == VDIR)) != 0)
 		return (error);
 
+#ifdef ACL_TYPE_NFS4X
+	/*
+	 * After the checks above, which are of what the caller gave, so
+	 * that they come out the same whatever it was not shown.
+	 */
+	if (zfs_netbsd_acl_type_old(ap->a_type)) {
+		aclp = kmem_alloc(sizeof (*aclp), KM_SLEEP);
+		memcpy(aclp, ap->a_aclp, sizeof (*aclp));
+		error = zfs_netbsd_acl_keep(ap->a_vp, aclp, ap->a_cred);
+		if (error == 0 && aclp->acl_cnt * 2 + 6 > ACL_MAX_ENTRIES)
+			error = SET_ERROR(ENOSPC);
+		if (error != 0) {
+			kmem_free(aclp, sizeof (*aclp));
+			return (error);
+		}
+	}
+#endif
+
 	vsecattr.vsa_mask = VSA_ACE;
-	aclbsize = ap->a_aclp->acl_cnt * sizeof (ace_t);
+	aclbsize = aclp->acl_cnt * sizeof (ace_t);
 	aaclp = vsecattr.vsa_aclentp = kmem_alloc(aclbsize, KM_SLEEP);
 	vsecattr.vsa_aclentsz = aclbsize;
-	aces_from_acl(vsecattr.vsa_aclentp, &vsecattr.vsa_aclcnt, ap->a_aclp);
+	aces_from_acl(vsecattr.vsa_aclentp, &vsecattr.vsa_aclcnt, aclp);
 	error = zfs_setsecattr(VTOZ(ap->a_vp), &vsecattr, 0, ap->a_cred);
 	kmem_free(aaclp, aclbsize);
+	if (aclp != ap->a_aclp)
+		kmem_free(aclp, sizeof (*aclp));
 	return (error);
 }
 
