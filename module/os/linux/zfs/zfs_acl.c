@@ -84,8 +84,8 @@
  * write_acl or the caller is privileged.  What a chmod that is allowed does
  * to the ACE is in zfs_acl_chmod().
  *
- * The flag is only ever written under acltype=nfsv4, but it is honoured
- * wherever it is found: a dataset can change its acltype, or be received.
+ * As with every other ACE on Linux this holds under acltype=nfsv4 only.  A
+ * dataset that is received, or whose acltype is changed, keeps the ACE.
  */
 #define	OWNER_RIGHTS_MASK (ACE_READ_ACL|ACE_WRITE_ACL)
 
@@ -2546,7 +2546,8 @@ zfs_acl_owner_rights(znode_t *zp)
 	uint16_t	iflags, type;
 	boolean_t	found = B_FALSE;
 
-	if (zp->z_pflags & ZFS_ACL_TRIVIAL)
+	if (ZTOZSB(zp)->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
+	    (zp->z_pflags & ZFS_ACL_TRIVIAL))
 		return (B_FALSE);
 
 	mutex_enter(&zp->z_acl_lock);
