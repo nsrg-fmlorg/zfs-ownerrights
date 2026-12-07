@@ -51,7 +51,10 @@ jobs:
           git clone -q -b xdacl https://github.com/zakinko/nfs4-acl-tools .acltools
           (cd .acltools && git log -1 --format='%H %s' && autoreconf -fi >/dev/null 2>&1 &&
             ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null &&
-            make -s -j$(nproc) >/dev/null && make -s install >/dev/null)
+            make -s >/dev/null && mkdir -p $GITHUB_WORKSPACE/.xdtools/bin &&
+            for t in nfs4_getfacl nfs4_setfacl; do
+              ./libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+            done)
           .xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
           git clone -q --depth 1 git://linux-nfs.org/~bfields/pynfs.git .pynfs
           sh .github/ci/xdacl-prep.sh
