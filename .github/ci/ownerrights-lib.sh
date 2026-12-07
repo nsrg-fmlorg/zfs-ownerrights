@@ -46,10 +46,10 @@ state() {
 	if ! [ -e "$1" ]; then echo "  gone"; ST=gone; return; fi
 	ST=$(stat -c '%a %u:%g' "$1")
 	rw=
-	for v in m1 m2 out; do
-		$(who $v) cat "$1" >/dev/null 2>&1 && r=r || r=-
-		$(who $v) sh -c ": >> '$1'" >/dev/null 2>&1 && w=w || w=-
-		rw="$rw $v:$r$w"
+	for mem in m1 m2 out; do
+		$(who $mem) cat "$1" >/dev/null 2>&1 && r=r || r=-
+		$(who $mem) sh -c ": >> '$1'" >/dev/null 2>&1 && w=w || w=-
+		rw="$rw $mem:$r$w"
 	done
 	NP=$(nproj "$1"); NO=$(nori "$1")
 	echo "  mode $ST$rw named=$NP owner_rights=$NO content=$(tr '\n' '|' < "$1" | cut -c1-30)"
@@ -153,7 +153,29 @@ area() {
 	want "root adds an ACE" $R 0
 }
 
+# The members exist by number only.  rpc.mountd looks the groups of a uid up
+# on the server where it is told to manage them, so give it entries to find.
+members() {
+	grep -q '^m1:' /etc/passwd && return
+	cp /etc/passwd /run/or.passwd; cp /etc/group /run/or.group
+	cat >> /run/or.passwd <<'P'
+m1:x:2001:2001::/run:/bin/sh
+m2:x:2002:2002::/run:/bin/sh
+out:x:2003:2003::/run:/bin/sh
+P
+	cat >> /run/or.group <<'G'
+m1:x:2001:
+m2:x:2002:
+out:x:2003:
+proj:x:3000:m1,m2
+solo:x:3001:m1
+G
+	mount --bind /run/or.passwd /etc/passwd
+	mount --bind /run/or.group /etc/group
+}
+
 prep() {
+	members
 	rm -rf $W; mkdir -p $W; chmod 777 $W
 	printf 'xx\n' > $W/src; chmod 644 $W/src; touch -d 2026-01-01 $W/src
 	(cd $W && mkdir tt && cp -p src tt/f && tar cf t.tar -C tt f)
