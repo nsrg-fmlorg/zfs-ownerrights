@@ -103,8 +103,10 @@ if [ $MODE = local ]; then
 fi
 
 mkdir $B/lo $B/up $B/m4.0 $B/m4.1 $B/m4.2
-nfsd_up $T $S 1
-EX=s
+# The fsid=0 root is B, as for tmpfs, so that the re-export of B/lo
+# is /lo under it.
+nfsd_up $B $S 1
+EX=tank/s
 nfs_suite
 LABEL="zfs nfs log"
 dmesg | grep 'an ACL was set through' | sed 's/^/  /'
