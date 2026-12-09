@@ -244,6 +244,7 @@ zfs_prop_init(void)
 		{ "groupmask",	ZFS_ACL_GROUPMASK },
 		{ "passthrough", ZFS_ACL_PASSTHROUGH },
 		{ "restricted",	ZFS_ACL_RESTRICTED },
+		{ "full",	ZFS_ACL_FULL },
 		{ NULL }
 	};
 
