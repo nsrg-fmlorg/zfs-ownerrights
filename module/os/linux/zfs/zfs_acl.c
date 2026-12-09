@@ -1229,14 +1229,25 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 	else
 		*pflags |= ZFS_NO_EXECS_DENIED;
 
-	/*
-	 * ZFS_NO_EXECS_DENIED stays as computed above: it says whether any
-	 * ACE could refuse execute, which is not a question of the mode.
-	 */
-	if (!zfs_acl_mode_old)
+	return (mode);
+}
+
+/*
+ * zfs_mode_compute() for a file of this file system.  ZFS keeps an ACL and
+ * computes the mode from it under every acltype; only under nfsv4 is the
+ * ACL the client's, and the mode the draft's computation of it.
+ * ZFS_NO_EXECS_DENIED stays as zfs_mode_compute() has it: it says whether
+ * an ACE can refuse execute, which is not a question of the mode.
+ */
+uint64_t
+zfs_mode_compute_fs(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
+    uint64_t *pflags, uint64_t fuid, uint64_t fgid)
+{
+	uint64_t mode = zfs_mode_compute(fmode, aclp, pflags, fuid, fgid);
+
+	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && !zfs_acl_mode_old)
 		mode = (mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
 		    zfs_mode_compute_draft(aclp);
-
 	return (mode);
 }
 
@@ -1358,7 +1369,7 @@ zfs_acl_chown_setattr(znode_t *zp)
 	error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE);
 	if (error == 0 && aclp->z_acl_count > 0)
 		zp->z_mode = ZTOI(zp)->i_mode =
-		    zfs_mode_compute(zp->z_mode, aclp,
+		    zfs_mode_compute_fs(ZTOZSB(zp), zp->z_mode, aclp,
 		    &zp->z_pflags, KUID_TO_SUID(ZTOI(zp)->i_uid),
 		    KGID_TO_SGID(ZTOI(zp)->i_gid));
 
@@ -1600,7 +1611,7 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 
 	mode = zp->z_mode;
 
-	mode = zfs_mode_compute(mode, aclp, &zp->z_pflags,
+	mode = zfs_mode_compute_fs(zfsvfs, mode, aclp, &zp->z_pflags,
 	    KUID_TO_SUID(ZTOI(zp)->i_uid), KGID_TO_SGID(ZTOI(zp)->i_gid));
 
 	zp->z_mode = ZTOI(zp)->i_mode = mode;
@@ -1766,9 +1777,14 @@ zfs_acl_chmod_full_keeps(boolean_t isdir, uint16_t type, uint16_t *iflags)
 	return (B_FALSE);
 }
 
+/*
+ * nfsv4 says the ACL is the client's (acltype=nfsv4): the mode is then
+ * computed as draft-ietf-nfsv4-acls-update-06 10.5 has it, unless
+ * zfs_acl_mode_old, and an OWNER_RIGHTS@ ACE is left alone (10.7.1).
+ */
 static void
 zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
-    boolean_t discard, boolean_t full, zfs_acl_t *aclp)
+    boolean_t discard, boolean_t full, boolean_t nfsv4, zfs_acl_t *aclp)
 {
 	void		*acep = NULL;
 	uint64_t	who;
@@ -1825,7 +1841,7 @@ zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
 		if (iflags & ACE_OWNER_RIGHTS) {
 			/* zfs_acl_mode_old: see there. */
 			if (!(iflags & ACE_INHERIT_ONLY_ACE) &&
-			    zfs_acl_mode_old)
+			    (zfs_acl_mode_old || !nfsv4))
 				access_mask &= ~OGE_CLEAR;
 			owner_rights = B_TRUE;
 		} else if (discard) {
@@ -1933,7 +1949,8 @@ zfs_acl_chmod_setattr(znode_t *zp, zfs_acl_t **aclp, uint64_t mode)
 		(*aclp)->z_hints = zp->z_pflags & V4_ACL_WIDE_FLAGS;
 		zfs_acl_chmod(S_ISDIR(ZTOI(zp)->i_mode), mode, B_TRUE,
 		    (ZTOZSB(zp)->z_acl_mode == ZFS_ACL_GROUPMASK), discard,
-		    (ZTOZSB(zp)->z_acl_mode == ZFS_ACL_FULL), *aclp);
+		    (ZTOZSB(zp)->z_acl_mode == ZFS_ACL_FULL),
+		    (ZTOZSB(zp)->z_acl_type == ZFS_ACLTYPE_NFSV4), *aclp);
 	}
 	mutex_exit(&zp->z_lock);
 	mutex_exit(&zp->z_acl_lock);
@@ -2280,12 +2297,14 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 			    zfsvfs->z_acl_inherit != ZFS_ACL_PASSTHROUGH_X)
 				trim = B_TRUE;
 			zfs_acl_chmod(S_ISDIR(vap->va_mode), acl_ids->z_mode,
-			    B_FALSE, trim, B_FALSE, B_FALSE, acl_ids->z_aclp);
+			    B_FALSE, trim, B_FALSE, B_FALSE,
+			    (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4),
+			    acl_ids->z_aclp);
 		}
 	}
 
 	if (inherited || vsecp) {
-		acl_ids->z_mode = zfs_mode_compute(acl_ids->z_mode,
+		acl_ids->z_mode = zfs_mode_compute_fs(zfsvfs, acl_ids->z_mode,
 		    acl_ids->z_aclp, &acl_ids->z_aclp->z_hints,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
 		if (ace_trivial_common(acl_ids->z_aclp, 0, zfs_ace_walk) == 0)
