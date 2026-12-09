@@ -751,7 +751,8 @@ zfs_copy_ace_2_fuid(zfsvfs_t *zfsvfs, umode_t obj_mode, zfs_acl_t *aclp,
 		 * Make sure ACE is valid
 		 */
 		if (zfs_ace_valid(obj_mode, aclp, aceptr->z_hdr.z_type,
-		    aceptr->z_hdr.z_flags, aceptr->z_hdr.z_access_mask) != B_TRUE)
+		    aceptr->z_hdr.z_flags,
+		    aceptr->z_hdr.z_access_mask) != B_TRUE)
 			return (SET_ERROR(EINVAL));
 
 		switch (acep->a_type) {
@@ -1463,19 +1464,43 @@ acl_trivial_access_masks(mode_t mode, boolean_t isdir, trivial_acl_t *masks)
 int
 zfs_acl_trivial_aces(uint64_t mode, boolean_t isdir, ace_t *aces)
 {
+	struct {
+		uint32_t mask;
+		uint16_t flags;
+		uint16_t type;
+	} t[6];
 	trivial_acl_t masks;
-	int n = 0;
+	int i, n = 0;
 
 	acl_trivial_access_masks((mode_t)mode, isdir, &masks);
-	if (masks.allow0)
-		aces[n++] = (ace_t){ -1, masks.allow0, ACE_OWNER, ALLOW };
-	if (masks.deny1)
-		aces[n++] = (ace_t){ -1, masks.deny1, ACE_OWNER, DENY };
-	if (masks.deny2)
-		aces[n++] = (ace_t){ -1, masks.deny2, OWNING_GROUP, DENY };
-	aces[n++] = (ace_t){ -1, masks.owner, ACE_OWNER, ALLOW };
-	aces[n++] = (ace_t){ -1, masks.group, OWNING_GROUP, ALLOW };
-	aces[n++] = (ace_t){ -1, masks.everyone, ACE_EVERYONE, ALLOW };
+	t[0].mask = masks.allow0;
+	t[0].flags = ACE_OWNER;
+	t[0].type = ALLOW;
+	t[1].mask = masks.deny1;
+	t[1].flags = ACE_OWNER;
+	t[1].type = DENY;
+	t[2].mask = masks.deny2;
+	t[2].flags = OWNING_GROUP;
+	t[2].type = DENY;
+	t[3].mask = masks.owner;
+	t[3].flags = ACE_OWNER;
+	t[3].type = ALLOW;
+	t[4].mask = masks.group;
+	t[4].flags = OWNING_GROUP;
+	t[4].type = ALLOW;
+	t[5].mask = masks.everyone;
+	t[5].flags = ACE_EVERYONE;
+	t[5].type = ALLOW;
+	/* The first three only when the mode needs them, as there. */
+	for (i = 0; i < 6; i++) {
+		if (i < 3 && t[i].mask == 0)
+			continue;
+		aces[n].a_who = -1;
+		aces[n].a_access_mask = t[i].mask;
+		aces[n].a_flags = t[i].flags;
+		aces[n].a_type = t[i].type;
+		n++;
+	}
 	return (n);
 }
 
