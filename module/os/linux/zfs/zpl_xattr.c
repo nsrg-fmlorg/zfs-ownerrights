@@ -1558,8 +1558,9 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 	int error, kept = 0, i, j = 0, n = 0;
 
 	for (i = 0; i < vsec->vsa_aclcnt; i++) {
-		error = nfs4acl_ace_check(aces[i].a_type, aces[i].a_flags,
-		    aces[i].a_access_mask);
+		/* The who is in a_flags as well by now. */
+		error = nfs4acl_ace_check(aces[i].a_type,
+		    aces[i].a_flags & NFS4ACL_FLAGS, aces[i].a_access_mask);
 		if (error != 0)
 			goto out;
 		if (nfs4acl_port_hides(port, &aces[i])) {
