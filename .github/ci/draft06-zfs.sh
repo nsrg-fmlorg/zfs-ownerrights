@@ -192,7 +192,7 @@ a=$(acl $F); echo "  full: $a"
 hasnt "aclmode=full: the named ACE goes" "$a" " 2001;"
 has "the inheritable one becomes inherit-only" "$a" "0 0xb 0x1 2002"
 has "the inherit-only one stays" "$a" "0 0xb 0x1 2003"
-has "AUDIT stays" "$a" "2 0x10 0x1 2004"
+has "AUDIT stays" "$(acl $F system.nfs4_acl)" "2 0x10 0x1 2004"
 has "OWNER_RIGHTS@ stays" "$a" "0 0x0 0x20000 OWNER_RIGHTS@"
 want "the mode" "$(stat -c %a $F)" 750
 
