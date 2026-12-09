@@ -73,6 +73,10 @@
 #include <sys/zfs_znode.h>
 #include <sys/zfs_vfsops.h>
 #include <sys/zfs_vnops.h>
+#include <sys/zfs_acl.h>
+#include <sys/zfs_acl_impl.h>
+#include <sys/spa.h>
+#include <sys/zfeature.h>
 #include <sys/zap.h>
 #include <sys/vfs.h>
 #include <sys/zpl.h>
@@ -738,6 +742,35 @@ zpl_xattr_join_name(char *buf, size_t buflen, const char *prefix,
 	buf[prefix_len + name_len] = '\0';
 }
 
+/*
+ * draft-ietf-nfsv4-acls-update-06 8.3.7 and 8.3.8 (L5381-5384, L5531-5545):
+ * reading user extended attributes is ACE4_READ_EXT_ATTRS and writing them
+ * ACE4_WRITE_EXT_ATTRS, for GETXATTR and SETXATTR of NFSv4.2 too.  The VFS
+ * has already asked zpl_permission() for read or write, so on Linux these
+ * are needed as well as ACE_READ_DATA and ACE_WRITE_DATA, not instead.
+ * Listing the names is left to the read of the directory of attributes.
+ */
+static int
+zpl_xattr_user_access(struct inode *ip, uint32_t need)
+{
+	zfsvfs_t *zfsvfs = ITOZSB(ip);
+	fstrans_cookie_t cookie;
+	cred_t *cr = CRED();
+	int error;
+
+	if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4 || zfs_acl_ext_attrs_old)
+		return (0);
+	crhold(cr);
+	cookie = spl_fstrans_mark();
+	if ((error = zpl_enter_verify_zp(zfsvfs, ITOZ(ip), FTAG)) == 0) {
+		error = -zfs_zaccess(ITOZ(ip), need, 0, B_FALSE, cr);
+		zpl_exit(zfsvfs, FTAG);
+	}
+	spl_fstrans_unmark(cookie);
+	crfree(cr);
+	return (error);
+}
+
 static int
 __zpl_xattr_user_list(struct inode *ip, char *list, size_t list_size,
     const char *name, size_t name_len)
@@ -756,6 +789,8 @@ __zpl_xattr_user_get(struct inode *ip, const char *name,
 		return (-EINVAL);
 	if (!(ITOZSB(ip)->z_flags & ZSB_XATTR))
 		return (-EOPNOTSUPP);
+	if ((error = zpl_xattr_user_access(ip, ACE_READ_EXT_ATTRS)) != 0)
+		return (error);
 
 	/*
 	 * Try to look up the name with the namespace prefix first for
@@ -789,6 +824,8 @@ __zpl_xattr_user_set(zidmap_t *idmap,
 		return (-EINVAL);
 	if (!(ITOZSB(ip)->z_flags & ZSB_XATTR))
 		return (-EOPNOTSUPP);
+	if ((error = zpl_xattr_user_access(ip, ACE_WRITE_EXT_ATTRS)) != 0)
+		return (error);
 
 	/*
 	 * Remove alternate compat version of the xattr so we only set the
@@ -1390,6 +1427,27 @@ static xattr_handler_t zpl_xattr_acl_default_handler = {
 #define	NFS4ACL_FLAGS		0xff
 #define	NFS4ACL_WHO_MAX		16
 #define	NFS4ACL_OWNER_RIGHTS	"OWNER_RIGHTS@"
+#define	NFS4ACL_CREATOR_OWNER	"CREATOR_OWNER@"
+#define	NFS4ACL_CREATOR_GROUP	"CREATOR_GROUP@"
+
+/*
+ * An ACE ZFS cannot keep.  draft-ietf-nfsv4-acls-update-06 5.8 (L2205) and
+ * 8.4 (L7546) want NFS4ERR_ATTRNOTSUPP for a type or a bit that is defined
+ * but not supported, which nfsd makes of EOPNOTSUPP; a value nothing
+ * defines is EINVAL.  The retention bits (8.3.1, L4722-4723) have no place
+ * here.
+ */
+static int
+nfs4acl_ace_check(uint32_t type, uint32_t flags, uint32_t mask)
+{
+	if (type > ACE_SYSTEM_ALARM_ACE_TYPE)
+		return (-EOPNOTSUPP);
+	if (mask & (ACE_WRITE_RETENTION|ACE_WRITE_RETENTION_HOLD))
+		return (-EOPNOTSUPP);
+	if ((flags & ~NFS4ACL_FLAGS) != 0 || (mask & ~ACE_ALL_PERMS) != 0)
+		return (-EINVAL);
+	return (0);
+}
 
 /*
  * A program that does not know OWNER_RIGHTS@ reads an ACL, makes nothing of
@@ -1410,7 +1468,16 @@ static xattr_handler_t zpl_xattr_acl_default_handler = {
 typedef enum {
 	NFS4ACL_PORT_ACL,
 	NFS4ACL_PORT_XDACL,
+	NFS4ACL_PORT_DACL,	/* RFC 8881 6.2.2, ALLOW and DENY */
+	NFS4ACL_PORT_SACL,	/* RFC 8881 6.2.3, AUDIT and ALARM */
 } nfs4acl_port_t;
+
+/* The principals RFC 8881 6.2.1.5 does not have. */
+static boolean_t
+nfs4acl_ace_extended(const ace_t *ace)
+{
+	return ((ace->a_flags & (ACE_OWNER_RIGHTS|ACE_CREATOR)) != 0);
+}
 
 #ifndef HAVE_NFS4_ACL_XDACL
 /*
@@ -1428,8 +1495,13 @@ nfs4acl_port_hides(nfs4acl_port_t port, const ace_t *ace)
 	/* RFC 8881 6.2.2: a dacl has ALLOW and DENY entries only. */
 	if (port == NFS4ACL_PORT_XDACL)
 		return (ace->a_type > ACE_ACCESS_DENIED_ACE_TYPE);
-	if ((ace->a_flags & ACE_TYPE_FLAGS) != ACE_OWNER ||
-	    !(ace->a_flags & ACE_OWNER_RIGHTS))
+	/* 6.2.3: a sacl the AUDIT and ALARM ones, whatever the who. */
+	if (port == NFS4ACL_PORT_SACL)
+		return (ace->a_type <= ACE_ACCESS_DENIED_ACE_TYPE);
+	if (port == NFS4ACL_PORT_DACL &&
+	    ace->a_type > ACE_ACCESS_DENIED_ACE_TYPE)
+		return (B_TRUE);
+	if (!nfs4acl_ace_extended(ace))
 		return (B_FALSE);
 #ifdef HAVE_NFS4_ACL_XDACL
 	return (nfs4_acl_type_hides_extended(NFS4ACL_ACL));
@@ -1478,17 +1550,38 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
     cred_t *cr)
 {
 	vsecattr_t cur = {
-		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES
+		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES |
+		    VSA_ACE_ACLFLAGS
 	};
 	ace_t *aces = vsec->vsa_aclentp, *old, *new;
 	fstrans_cookie_t cookie;
 	int error, kept = 0, i, j = 0, n = 0;
 
 	for (i = 0; i < vsec->vsa_aclcnt; i++) {
+		error = nfs4acl_ace_check(aces[i].a_type, aces[i].a_flags,
+		    aces[i].a_access_mask);
+		if (error != 0)
+			goto out;
 		if (nfs4acl_port_hides(port, &aces[i])) {
 			error = -EINVAL;
 			goto out;
 		}
+	}
+
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 5.2 (L1612-1631): an empty ACL is
+	 * no ACL, not one that denies everything.  Without an ACL the mode
+	 * says who may do what, so the ACEs are what the mode makes.  An
+	 * empty sacl simply leaves no AUDIT or ALARM ACE.
+	 */
+	if (vsec->vsa_aclcnt == 0 && port != NFS4ACL_PORT_SACL) {
+		if (vsec->vsa_aclentsz != 0)
+			kmem_free(vsec->vsa_aclentp, vsec->vsa_aclentsz);
+		aces = kmem_zalloc(6 * sizeof (ace_t), KM_SLEEP);
+		vsec->vsa_aclcnt = zfs_acl_trivial_aces(ITOZ(ip)->z_mode,
+		    S_ISDIR(ip->i_mode), aces);
+		vsec->vsa_aclentp = aces;
+		vsec->vsa_aclentsz = 6 * sizeof (ace_t);
 	}
 
 	crhold(cr);
@@ -1500,6 +1593,20 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 	old = cur.vsa_aclentp;
 	for (i = 0; i < cur.vsa_aclcnt; i++)
 		kept += nfs4acl_port_hides(port, &old[i]);
+
+	/*
+	 * 8.2.3 (L4621-4626): a SETATTR of the acl sets ACL4_PROTECTED.  The
+	 * ACL is no longer the one a create made up, either.  A sacl does
+	 * not set the flags, which ZFS keeps once for the whole ACL: the
+	 * dacl's, as the xdacl's, are the ones given.
+	 */
+	if (port == NFS4ACL_PORT_ACL) {
+		vsec->vsa_aclflags = (cur.vsa_aclflags & ~ACL_DEFAULTED) |
+		    ACL_PROTECTED;
+		vsec->vsa_mask |= VSA_ACE_ACLFLAGS;
+	} else if (port == NFS4ACL_PORT_SACL) {
+		vsec->vsa_mask &= ~VSA_ACE_ACLFLAGS;
+	}
 	if (kept != 0) {
 		new = kmem_zalloc((vsec->vsa_aclcnt + kept) * sizeof (ace_t),
 		    KM_SLEEP);
@@ -1571,8 +1678,14 @@ nfs4acl_who(const ace_t *ace, char *who)
 		if (ace->a_flags & ACE_OWNER_RIGHTS)
 			return (scnprintf(who, NFS4ACL_WHO_MAX,
 			    NFS4ACL_OWNER_RIGHTS));
+		if (ace->a_flags & ACE_CREATOR)
+			return (scnprintf(who, NFS4ACL_WHO_MAX,
+			    NFS4ACL_CREATOR_OWNER));
 		return (scnprintf(who, NFS4ACL_WHO_MAX, "OWNER@"));
 	case ACE_GROUP | ACE_IDENTIFIER_GROUP:
+		if (ace->a_flags & ACE_CREATOR)
+			return (scnprintf(who, NFS4ACL_WHO_MAX,
+			    NFS4ACL_CREATOR_GROUP));
 		return (scnprintf(who, NFS4ACL_WHO_MAX, "GROUP@"));
 	case ACE_EVERYONE:
 		return (scnprintf(who, NFS4ACL_WHO_MAX, "EVERYONE@"));
@@ -1719,6 +1832,19 @@ nfs4acl_parse_who(const char *who, uint32_t len, ace_t *ace)
 		ace->a_who = -1;
 		return (0);
 	}
+	if (len == sizeof (NFS4ACL_CREATOR_OWNER) - 1 &&
+	    memcmp(who, NFS4ACL_CREATOR_OWNER, len) == 0) {
+		ace->a_flags = (ace->a_flags & ~ACE_IDENTIFIER_GROUP) |
+		    ACE_OWNER | ACE_CREATOR;
+		ace->a_who = -1;
+		return (0);
+	}
+	if (len == sizeof (NFS4ACL_CREATOR_GROUP) - 1 &&
+	    memcmp(who, NFS4ACL_CREATOR_GROUP, len) == 0) {
+		ace->a_flags |= ACE_GROUP | ACE_IDENTIFIER_GROUP | ACE_CREATOR;
+		ace->a_who = -1;
+		return (0);
+	}
 	if (len == 9 && memcmp(who, "EVERYONE@", 9) == 0) {
 		ace->a_flags = (ace->a_flags & ~ACE_IDENTIFIER_GROUP) |
 		    ACE_EVERYONE;
@@ -1764,10 +1890,10 @@ nfs4acl_parse(const char *p, size_t size, ace_t *aces, uint32_t count)
 		len = nfs4acl_get(&p);
 		size -= 4 * sizeof (uint32_t);
 
-		if (aces[i].a_type > ACE_SYSTEM_ALARM_ACE_TYPE ||
-		    (aces[i].a_flags & ~NFS4ACL_FLAGS) != 0 ||
-		    (aces[i].a_access_mask & ~ACE_ALL_PERMS) != 0 ||
-		    len >= NFS4ACL_WHO_MAX)
+		if ((error = nfs4acl_ace_check(aces[i].a_type,
+		    aces[i].a_flags, aces[i].a_access_mask)) != 0)
+			return (error);
+		if (len >= NFS4ACL_WHO_MAX)
 			return (-EINVAL);
 		pad = roundup(len, 4);
 		if (size < pad)
@@ -1855,6 +1981,14 @@ nfs4acl_type_port(enum nfs4_acl_type type, nfs4acl_port_t *port)
 	case NFS4ACL_ACL:
 		*port = NFS4ACL_PORT_ACL;
 		return (B_TRUE);
+#ifdef HAVE_NFS4_ACL_CHOICE
+	case NFS4ACL_DACL:
+		*port = NFS4ACL_PORT_DACL;
+		return (B_TRUE);
+	case NFS4ACL_SACL:
+		*port = NFS4ACL_PORT_SACL;
+		return (B_TRUE);
+#endif
 #ifdef HAVE_NFS4_ACL_XDACL
 	case NFS4ACL_XDACL:
 		*port = NFS4ACL_PORT_XDACL;
@@ -1889,7 +2023,7 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 		acl = ERR_PTR(-ENOMEM);
 		goto out;
 	}
-	if (port == NFS4ACL_PORT_XDACL)
+	if (port != NFS4ACL_PORT_ACL)
 		acl->flag = vsec.vsa_aclflags & NFS4XDACL_FLAGS;
 	acl->naces = vsec.vsa_aclcnt;
 	aces = vsec.vsa_aclentp;
@@ -1902,6 +2036,12 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 		switch (aces[i].a_flags & ACE_TYPE_FLAGS) {
 		case ACE_OWNER:
 			ace->whotype = NFS4_ACL_WHO_OWNER;
+#ifdef HAVE_NFS4_ACL_WHO_CREATOR
+			if (aces[i].a_flags & ACE_CREATOR) {
+				ace->whotype = NFS4_ACL_WHO_CREATOR_OWNER;
+				break;
+			}
+#endif
 			if (!(aces[i].a_flags & ACE_OWNER_RIGHTS))
 				break;
 #ifdef HAVE_NFS4_ACL_WHO_OWNER_RIGHTS
@@ -1919,6 +2059,10 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 			break;
 		case ACE_GROUP | ACE_IDENTIFIER_GROUP:
 			ace->whotype = NFS4_ACL_WHO_GROUP;
+#ifdef HAVE_NFS4_ACL_WHO_CREATOR
+			if (aces[i].a_flags & ACE_CREATOR)
+				ace->whotype = NFS4_ACL_WHO_CREATOR_GROUP;
+#endif
 			break;
 		case ACE_EVERYONE:
 			ace->whotype = NFS4_ACL_WHO_EVERYONE;
@@ -1942,6 +2086,97 @@ out:
 	return (acl);
 }
 
+#ifdef HAVE_NFS4_ACL_CHOICE
+/*
+ * What the attribute ACL_Choice of draft-ietf-nfsv4-acls-update-06 5.9 says
+ * of this dataset.  The bits and the data items are those of 5.9.2 and
+ * 5.9.3; each is chosen by what the code here does.
+ */
+int
+zpl_get_nfs4_acl_choice(struct dentry *dentry, struct nfs4_acl_choice *c)
+{
+	zfsvfs_t *zfsvfs = ITOZSB(d_inode(dentry));
+	uint32_t valid = ACE_ALL_PERMS & ~ACE_SACL_ACCESS;
+	uint32_t stored = ACE_SACL_ACCESS | ACE_SYNCHRONIZE;
+	boolean_t extended = spa_feature_is_enabled(
+	    dmu_objset_spa(zfsvfs->z_os), SPA_FEATURE_ACL_OWNER_RIGHTS);
+
+	if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4)
+		return (-EOPNOTSUPP);
+	if (zfs_acl_ext_attrs_old) {
+		valid &= ~(ACE_READ_EXT_ATTRS | ACE_WRITE_EXT_ATTRS);
+		stored |= ACE_READ_EXT_ATTRS | ACE_WRITE_EXT_ATTRS;
+	}
+
+	/* 10.7.1 (L9030-9067): what a chmod does to the ACL */
+	switch (zfsvfs->z_acl_mode) {
+	case ZFS_ACL_DISCARD:
+		c->bits |= BIT(ACC4BN_SMJUST3);
+		break;
+	case ZFS_ACL_FULL:
+		c->bits |= BIT(ACC4BN_SMFULL);
+		break;
+	default:
+		c->bits |= BIT(ACC4BN_SMOLD);
+		break;
+	}
+	/* 8.4.2 (L7866-7869): FILE, DIRECTORY, NO_PROPAGATE, INHERIT_ONLY */
+	if (zfsvfs->z_acl_inherit != ZFS_ACL_DISCARD)
+		c->bits |= BIT(ACC4BN_INHFULL);
+	/* 8.3.6 and zpl_permission(): APPEND_DATA apart from WRITE_DATA */
+	c->bits |= BIT(ACC4BN_SEPFWX);
+	/* 8.3.20: zfs_zaccess_delete() */
+	c->bits |= BIT(zfs_acl_delete_old ? ACC4BN_SVTXOLD :
+	    ACC4BN_SVTX);
+	/* 8.4.3.1 (L8217-8221): the ACEs can be set under the feature */
+	if (extended)
+		c->bits |= BIT(ACC4BN_CRWHO) | BIT(ACC4BN_ORIGHTSWHO);
+
+	/*
+	 * 8.3.15: the same for directories and other objects.  needed is
+	 * what zfs_mode_compute() takes each mode bit from.  The owner gets
+	 * ACE_READ_ACL and ACE_WRITE_ACL without an ACE, which OWNER_RIGHTS@
+	 * takes away (zfs_zaccess_idmap()); ACE_READ_ATTRIBUTES,
+	 * ACE_WRITE_ATTRIBUTES and ACE_WRITE_OWNER as well, which it does
+	 * not, so they are not in defown.  Everyone can read the attributes
+	 * of a file the kernel lets them look up, SYNCHRONIZE is checked
+	 * nowhere, and zfs_zaccess_delete() lets an ACE_DELETE no ACE
+	 * mentions pass.
+	 */
+	c->dir.valid = c->ofo.valid = valid;
+	c->dir.separate = c->ofo.separate = valid;
+	c->dir.needed = c->ofo.needed =
+	    ACE_READ_DATA | ACE_WRITE_DATA | ACE_EXECUTE;
+	c->defown = ACE_READ_ACL | ACE_WRITE_ACL;
+	c->defall = ACE_READ_ATTRIBUTES | ACE_SYNCHRONIZE |
+	    (zfs_acl_delete_old ? 0 : ACE_DELETE);
+
+	/* 12.2: AUDIT and ALARM are kept, and nothing audits */
+	c->storeua_types = BIT(ACE_SYSTEM_AUDIT_ACE_TYPE) |
+	    BIT(ACE_SYSTEM_ALARM_ACE_TYPE);
+	c->storeua_flags = ACE_SUCCESSFUL_ACCESS_ACE_FLAG |
+	    ACE_FAILED_ACCESS_ACE_FLAG;
+	c->storeua_mask = stored;
+
+	/* 8.1.2: one bit for each type */
+	c->tsupp = BIT(ACE_ACCESS_ALLOWED_ACE_TYPE) |
+	    BIT(ACE_ACCESS_DENIED_ACE_TYPE) |
+	    BIT(ACE_SYSTEM_AUDIT_ACE_TYPE) | BIT(ACE_SYSTEM_ALARM_ACE_TYPE);
+
+	/* 12.3: nfsd asks for APPEND_DATA where a WRITE starts at EOF */
+	c->winsa_how = A4A_WINPOB;
+	c->winsa_pt = A4PT_ATEND;
+
+	/*
+	 * 12.4: any ACL of up to MAX_ACL_ENTRIES ACEs is stored, and none
+	 * longer; ZFS sets no limit on what is fetched.
+	 */
+	c->acl.guar = c->acl.rout = MAX_ACL_ENTRIES;
+	c->dacl = c->sacl = c->acl;
+	return (0);
+}
+#endif
+
 int
 zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
     const struct nfs4_acl *acl)
@@ -1957,7 +2192,7 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 		return (-EOPNOTSUPP);
 	if (acl->naces > MAX_ACL_ENTRIES)
 		return (-E2BIG);
-	if (port == NFS4ACL_PORT_XDACL) {
+	if (port != NFS4ACL_PORT_ACL) {
 		if (acl->flag & ~NFS4XDACL_FLAGS)
 			return (-EINVAL);
 		vsec.vsa_aclflags = acl->flag;
@@ -1978,12 +2213,9 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 		aces[i].a_flags = ace->flag;
 		aces[i].a_access_mask = ace->access_mask;
 		aces[i].a_who = -1;
-		if (ace->type > ACE_SYSTEM_ALARM_ACE_TYPE ||
-		    (ace->flag & ~NFS4ACL_FLAGS) != 0 ||
-		    (ace->access_mask & ~ACE_ALL_PERMS) != 0) {
-			error = -EINVAL;
+		if ((error = nfs4acl_ace_check(ace->type, ace->flag,
+		    ace->access_mask)) != 0)
 			break;
-		}
 		switch (ace->whotype) {
 		case NFS4_ACL_WHO_OWNER:
 			aces[i].a_flags |= ACE_OWNER;
@@ -1991,6 +2223,15 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 #ifdef HAVE_NFS4_ACL_WHO_OWNER_RIGHTS
 		case NFS4_ACL_WHO_OWNER_RIGHTS:
 			aces[i].a_flags |= ACE_OWNER | ACE_OWNER_RIGHTS;
+			break;
+#endif
+#ifdef HAVE_NFS4_ACL_WHO_CREATOR
+		case NFS4_ACL_WHO_CREATOR_OWNER:
+			aces[i].a_flags |= ACE_OWNER | ACE_CREATOR;
+			break;
+		case NFS4_ACL_WHO_CREATOR_GROUP:
+			aces[i].a_flags |= ACE_GROUP | ACE_IDENTIFIER_GROUP |
+			    ACE_CREATOR;
 			break;
 #endif
 		case NFS4_ACL_WHO_GROUP:

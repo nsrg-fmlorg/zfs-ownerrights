@@ -40,6 +40,9 @@ extern void zpl_vap_init(vattr_t *vap, struct inode *dir,
 struct nfs4_acl *zpl_get_nfs4_acl(struct dentry *, enum nfs4_acl_type);
 int zpl_set_nfs4_acl(struct dentry *, enum nfs4_acl_type,
     const struct nfs4_acl *);
+#ifdef HAVE_NFS4_ACL_CHOICE
+int zpl_get_nfs4_acl_choice(struct dentry *, struct nfs4_acl_choice *);
+#endif
 #endif
 
 extern const struct inode_operations zpl_inode_operations;

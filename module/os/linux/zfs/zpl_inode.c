@@ -808,8 +808,15 @@ zpl_permission(struct inode *ip, int mask)
 		need |= ACE_READ_DATA;
 	if (mask & MAY_EXEC)
 		need |= ACE_EXECUTE;
+	/*
+	 * A write that begins at the end of the file is an append, which
+	 * ACE_APPEND_DATA decides (draft-ietf-nfsv4-acls-update-06 8.3.6,
+	 * L5307-5320).  The VFS says MAY_APPEND for O_APPEND, and nfsd for
+	 * a WRITE at the end of the file.
+	 */
 	if ((mask & MAY_WRITE) && !dirw)
-		need |= ACE_WRITE_DATA;
+		need |= ((mask & MAY_APPEND) && S_ISREG(ip->i_mode)) ?
+		    ACE_APPEND_DATA : ACE_WRITE_DATA;
 
 	if (zfsvfs->z_acl_type != ZFS_ACLTYPE_NFSV4 ||
 	    (zp->z_pflags & ZFS_ACL_TRIVIAL) || (need == 0 && !dirw))
@@ -861,6 +868,9 @@ const struct inode_operations zpl_inode_operations = {
 #ifdef HAVE_IOPS_NFS4_ACL
 	.get_nfs4_acl	= zpl_get_nfs4_acl,
 	.set_nfs4_acl	= zpl_set_nfs4_acl,
+#ifdef HAVE_NFS4_ACL_CHOICE
+	.get_nfs4_acl_choice = zpl_get_nfs4_acl_choice,
+#endif
 #endif
 };
 
@@ -890,6 +900,9 @@ const struct inode_operations zpl_dir_inode_operations = {
 #ifdef HAVE_IOPS_NFS4_ACL
 	.get_nfs4_acl	= zpl_get_nfs4_acl,
 	.set_nfs4_acl	= zpl_set_nfs4_acl,
+#ifdef HAVE_NFS4_ACL_CHOICE
+	.get_nfs4_acl_choice = zpl_get_nfs4_acl_choice,
+#endif
 #endif
 };
 
@@ -916,5 +929,8 @@ const struct inode_operations zpl_special_inode_operations = {
 #ifdef HAVE_IOPS_NFS4_ACL
 	.get_nfs4_acl	= zpl_get_nfs4_acl,
 	.set_nfs4_acl	= zpl_set_nfs4_acl,
+#ifdef HAVE_NFS4_ACL_CHOICE
+	.get_nfs4_acl_choice = zpl_get_nfs4_acl_choice,
+#endif
 #endif
 };

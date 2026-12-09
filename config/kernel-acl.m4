@@ -259,6 +259,58 @@ AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_XDACL], [
 	])
 ])
 
+dnl #
+dnl # draft-ietf-nfsv4-acls-update: the ACL_Choice operation, the dacl and
+dnl # sacl for every filesystem that has them, and the superblock flag for
+dnl # a filesystem that names no one without an id.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_NFS4_ACL_CHOICE], [
+	ZFS_LINUX_TEST_SRC([nfs4_acl_choice], [
+		#include <linux/fs.h>
+		#include <linux/nfs4_acl.h>
+
+		static struct inode_operations iops __attribute__ ((unused));
+		static int flag __attribute__ ((unused)) = SB_I_NFS4ACL_IDONLY;
+		static struct nfs4_acl_choice c __attribute__ ((unused));
+	],[
+		iops.get_nfs4_acl_choice = NULL;
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_CHOICE], [
+	AC_MSG_CHECKING([whether iops->get_nfs4_acl_choice() exists])
+	ZFS_LINUX_TEST_RESULT([nfs4_acl_choice], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE(HAVE_NFS4_ACL_CHOICE, 1,
+		    [iops->get_nfs4_acl_choice() exists])
+	],[
+		AC_MSG_RESULT(no)
+	])
+])
+
+dnl #
+dnl # The principals CREATOR_OWNER@ and CREATOR_GROUP@.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_CREATOR], [
+	ZFS_LINUX_TEST_SRC([nfs4_acl_who_creator], [
+		#include <linux/fs.h>
+		#include <linux/nfs4_acl.h>
+	],[
+		int who __attribute__ ((unused)) = NFS4_ACL_WHO_CREATOR_OWNER;
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_WHO_CREATOR], [
+	AC_MSG_CHECKING([whether NFS4_ACL_WHO_CREATOR_OWNER exists])
+	ZFS_LINUX_TEST_RESULT([nfs4_acl_who_creator], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE(HAVE_NFS4_ACL_WHO_CREATOR, 1,
+		    [NFS4_ACL_WHO_CREATOR_OWNER exists])
+	],[
+		AC_MSG_RESULT(no)
+	])
+])
+
 AC_DEFUN([ZFS_AC_KERNEL_SRC_ACL], [
 	ZFS_AC_KERNEL_SRC_POSIX_ACL_EQUIV_MODE_WANTS_UMODE_T
 	ZFS_AC_KERNEL_SRC_POSIX_ACL_TO_XATTR_ALLOC
@@ -267,6 +319,8 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_ACL], [
 	ZFS_AC_KERNEL_SRC_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_OWNER_RIGHTS
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_XDACL
+	ZFS_AC_KERNEL_SRC_NFS4_ACL_CHOICE
+	ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_CREATOR
 ])
 
 AC_DEFUN([ZFS_AC_KERNEL_ACL], [
@@ -277,4 +331,6 @@ AC_DEFUN([ZFS_AC_KERNEL_ACL], [
 	ZFS_AC_KERNEL_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_NFS4_ACL_WHO_OWNER_RIGHTS
 	ZFS_AC_KERNEL_NFS4_ACL_XDACL
+	ZFS_AC_KERNEL_NFS4_ACL_CHOICE
+	ZFS_AC_KERNEL_NFS4_ACL_WHO_CREATOR
 ])

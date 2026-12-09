@@ -834,6 +834,73 @@ depends on kernel configuration.
 This is the minimum allocation size that will use scatter (page-based) ABDs.
 Smaller allocations will use linear ABDs.
 .
+.It Sy zfs_acl_delete_old Ns = Ns Sy 0 Ns | Ns 1 Pq int
+On Linux, under
+.Sy acltype Ns = Ns Sy nfsv4 .
+If
+.Sy 0
+.Pq the default ,
+deleting a file needs both what the directory's ACL gives
+.Pq Sy delete_child
+and the file's ACL not denying
+.Sy delete ,
+as draft-ietf-nfsv4-acls-update-06 has it.
+If
+.Sy 1 ,
+either one will do, as RFC 8881 had it.
+.
+.It Sy zfs_acl_ext_attrs_old Ns = Ns Sy 0 Ns | Ns 1 Pq int
+On Linux, under
+.Sy acltype Ns = Ns Sy nfsv4 .
+If
+.Sy 0
+.Pq the default ,
+reading user extended attributes needs
+.Sy read_ext_attrs
+and writing them
+.Sy write_ext_attrs ,
+in addition to what the kernel asks for.
+ACLs written before these bits existed do not have them.
+If
+.Sy 1 ,
+the bits are stored but not checked.
+.
+.It Sy zfs_acl_mode_old Ns = Ns Sy 0 Ns | Ns 1 Pq int
+On Linux, under
+.Sy acltype Ns = Ns Sy nfsv4 .
+If
+.Sy 0
+.Pq the default ,
+the permission bits of the mode are computed from the
+.Sy owner@ ,
+.Sy group@
+and
+.Sy everyone@
+entries of the ACL by the method of draft-ietf-nfsv4-acls-update-06, and a
+.Xr chmod 2
+leaves an
+.Sy OWNER_RIGHTS@
+entry as it is.
+That method does not give back every mode a
+.Xr chmod 2
+set.
+If
+.Sy 1 ,
+the mode is computed as ZFS always has.
+.
+.It Sy zfs_acl_trivial_old Ns = Ns Sy 0 Ns | Ns 1 Pq int
+On Linux.
+If
+.Sy 0
+.Pq the default ,
+the ACL entries made from a mode carry
+.Sy read_ext_attrs
+with the read bit, and the owner's
+.Sy write_ext_attrs .
+If
+.Sy 1 ,
+they do not.
+.
 .It Sy zfs_active_allocator Ns = Ns Sy dynamic Pq charp
 Select the SPA metaslab allocator.
 Valid values are
