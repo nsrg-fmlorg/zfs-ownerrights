@@ -1993,8 +1993,12 @@ static void
 zfs_acl_inherit_add(zfs_acl_t *aclp, uint32_t mask, uint16_t type,
     uint64_t who, uint16_t flags)
 {
+	/*
+	 * ace_abstract_size() is the size of an ACE with no who, which a
+	 * named ACE does not fit in; this is the largest there is.
+	 */
 	zfs_acl_node_t *aclnode =
-	    zfs_acl_node_alloc(aclp->z_ops->ace_abstract_size());
+	    zfs_acl_node_alloc(sizeof (zfs_object_ace_t));
 
 	zfs_set_ace(aclp, aclnode->z_acldata, mask, type, who, flags);
 	aclnode->z_size = aclp->z_ops->ace_size(aclnode->z_acldata);
