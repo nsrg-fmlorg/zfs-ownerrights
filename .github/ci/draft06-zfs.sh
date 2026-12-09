@@ -180,8 +180,12 @@ a=$(acl $T/p/or); echo "  old: $a"
 hasnt "acl_mode_old=1: rwx taken from it" "$a" "0 0x0 0x27 OWNER_RIGHTS@"
 param acl_mode_old 0
 F=$T/f/d; mkdir $F
-$A6 set $F system.nfs4_xdacl "0:0:0x20000:OWNER_RIGHTS@,0:0:0x1f01ff:OWNER@,0:0:0x3:2001,0:0x3:0x1:2002,0:0xb:0x1:2003,2:0x10:0x1:2004,0:0:0x120081:EVERYONE@"
+# The xdacl carries no AUDIT ACE: that goes by the old port, which keeps
+# OWNER_RIGHTS@ where it is.
+$A6 set $F system.nfs4_acl "0:0:0x1f01ff:OWNER@,0:0:0x3:2001,0:0x3:0x1:2002,0:0xb:0x1:2003,2:0x10:0x1:2004,0:0:0x120081:EVERYONE@"
 want "the ACL for aclmode=full is set" $? 0
+$A6 set $F system.nfs4_xdacl "0:0:0x20000:OWNER_RIGHTS@,0:0:0x1f01ff:OWNER@,0:0:0x3:2001,0:0x3:0x1:2002,0:0xb:0x1:2003,0:0:0x120081:EVERYONE@"
+want "and OWNER_RIGHTS@ by the xdacl" $? 0
 echo "  before: $(acl $F)"
 chmod 750 $F
 a=$(acl $F); echo "  full: $a"
