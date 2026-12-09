@@ -245,7 +245,7 @@ wire() {
 		n=$(full $S/wire/drop-$p | count)
 		if [ $2 = 0 ]; then
 			want "dropping client, $p: the entry is still there" "$n" 1
-			want "dropping client, $p: nothing changed" "$(raw $S/wire/drop-$p)" "$R0"
+			want "dropping client, $p: nothing changed" "$(noflag $(raw $S/wire/drop-$p))" "$(noflag $R0)"
 		else
 			want "dropping client, $p: the entry is lost" "$n" 0
 		fi

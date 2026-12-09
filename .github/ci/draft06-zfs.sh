@@ -251,9 +251,9 @@ pynfs() {
 	(cd .pynfs/nfs4.1 && timeout 600 ./testserver.py 127.0.0.1:/d/py \
 	    --maketree --nocleanup --minorversion=1 --uid=0 --gid=0 "$@") > $B/d6py.txt 2>&1
 	grep -E '^D6[A-Z0-9]+ ' -A1 $B/d6py.txt | grep -v '^--' | paste - - |
-	    cut -c1-200 | sed "s/^/  $l: /"
+	    cut -c1-400 | sed "s/^/  $l: /"
 	grep '^D6' $B/d6py.txt | grep -v ': PASS\|: FAIL\|: WARN\|: OMIT' | head -20 | sed "s/^/  $l: /"
-	grep -E '^D6[A-Z0-9]+ (bits|file|dir|acl|new)' $B/d6py.txt | head
+	grep -E '^D6[A-Z0-9]+ (bits|file|dir|acl|new|status)' $B/d6py.txt | head
 	n=$(grep -c ': PASS$' $B/d6py.txt); x=$(grep -Ec ': (FAILURE|WARNING)$' $B/d6py.txt)
 	LABEL="pynfs $l"; want "tests that did not pass" "$x" 0
 	[ "$n" != 0 ] || { echo "FAIL: pynfs $l ran nothing"; tail -20 $B/d6py.txt; fails=$((fails + 1)); }
