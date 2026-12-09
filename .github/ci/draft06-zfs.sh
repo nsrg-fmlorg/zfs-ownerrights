@@ -248,7 +248,7 @@ server() { # acl_choice xdacl excl_create_acl
 # pynfs <label> <codes> with D6_* in the environment
 pynfs() {
 	l=$1; shift
-	(cd .pynfs/nfs4.1 && timeout 600 ./testserver.py 127.0.0.1:/d/py \
+	(cd .pynfs/nfs4.1 && env -u D6_IDNAME ${D6I:+D6_IDNAME=$D6I} timeout 600 ./testserver.py 127.0.0.1:/d/py \
 	    --maketree --nocleanup --minorversion=1 --uid=0 --gid=0 "$@") > $B/d6py.txt 2>&1
 	grep -E '^D6[A-Z0-9]+ ' -A1 $B/d6py.txt | grep -v '^--' | paste - - |
 	    cut -c1-400 | sed "s/^/  $l: /"
@@ -279,9 +279,14 @@ zfs inherit aclmode tank/d
 # 8.4.1, R10: a user name with IDENTIFIER_GROUP, where idmapd answers.
 if [ -n "${D6_IDNAME:-}" ] && command -v rpc.idmapd >/dev/null; then
 	echo N > $NP/nfs4_disable_idmapping
-	rpc.idmapd -c /etc/idmapd.conf 2>/dev/null || rpc.idmapd
+	rpc.idmapd -c /etc/idmapd.conf || rpc.idmapd
 	sleep 2
-	D6_FS=zfs D6_IDNAME=$D6_IDNAME pynfs "idmapd" D6I1
+	# What nfsd looked up before idmapd ran is cached.
+	for c in nametoid idtoname; do
+		date +%s > /proc/net/rpc/nfs4.$c/flush
+	done
+	echo "  idmapd: $(pgrep -l rpc.idmapd)"
+	D6_FS=zfs D6I=$D6_IDNAME pynfs "idmapd" D6I1
 	a=$(acl $D/py/testIdentifierGroup system.nfs4_acl)
 	echo "  on the server: $a"
 	LABEL="8.4.1 identifier group"
