@@ -52,6 +52,9 @@ static const struct zfs2bsd perms[] = {{ACE_READ_DATA, ACL_READ_DATA},
 			{ACE_WRITE_ACL, ACL_WRITE_ACL},
 			{ACE_WRITE_OWNER, ACL_WRITE_OWNER},
 			{ACE_SYNCHRONIZE, ACL_SYNCHRONIZE},
+			{ACE_READ_EXT_ATTRS, ACL_READ_EXT_ATTRS},
+			{ACE_WRITE_EXT_ATTRS, ACL_WRITE_EXT_ATTRS},
+			{ACE_SACL_ACCESS, ACL_SACL_ACCESS},
 			{0, 0}};
 
 static const struct zfs2bsd flags[] = {{ACE_FILE_INHERIT_ACE,
@@ -130,6 +133,12 @@ acl_from_aces(struct acl *aclp, const ace_t *aces, int nentries)
 
 		if (ace->a_flags & ACE_OWNER_RIGHTS)
 			entry->ae_tag = ACL_OWNER_RIGHTS;
+		else if ((ace->a_flags & ACE_CREATOR) &&
+		    (ace->a_flags & ACE_OWNER))
+			entry->ae_tag = ACL_CREATOR_OWNER;
+		else if ((ace->a_flags & ACE_CREATOR) &&
+		    (ace->a_flags & ACE_GROUP))
+			entry->ae_tag = ACL_CREATOR_GROUP;
 		else if (ace->a_flags & ACE_OWNER)
 			entry->ae_tag = ACL_USER_OBJ;
 		else if (ace->a_flags & ACE_GROUP)
@@ -191,6 +200,11 @@ aces_from_acl(ace_t *aces, int *nentries, const struct acl *aclp)
 			ace->a_flags = ACE_OWNER;
 		else if (entry->ae_tag == ACL_OWNER_RIGHTS)
 			ace->a_flags = ACE_OWNER | ACE_OWNER_RIGHTS;
+		else if (entry->ae_tag == ACL_CREATOR_OWNER)
+			ace->a_flags = ACE_OWNER | ACE_CREATOR;
+		else if (entry->ae_tag == ACL_CREATOR_GROUP)
+			ace->a_flags = ACE_GROUP | ACE_IDENTIFIER_GROUP |
+			    ACE_CREATOR;
 		else if (entry->ae_tag == ACL_GROUP_OBJ)
 			ace->a_flags = (ACE_GROUP | ACE_IDENTIFIER_GROUP);
 		else if (entry->ae_tag == ACL_GROUP)

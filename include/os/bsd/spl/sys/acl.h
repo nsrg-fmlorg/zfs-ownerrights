@@ -39,6 +39,20 @@
 #ifndef ACL_OWNER_RIGHTS
 #define	ACL_OWNER_RIGHTS	0x00000080
 #endif
+/*
+ * CREATOR_OWNER@ and CREATOR_GROUP@, and the mask bits READ_EXT_ATTRS,
+ * WRITE_EXT_ATTRS and SACL_ACCESS of the same draft (8.4.3, 8.3.1), for
+ * a <sys/acl.h> that does not have them; tentative, as there.
+ */
+#ifndef ACL_CREATOR_OWNER
+#define	ACL_CREATOR_OWNER	0x00000100
+#define	ACL_CREATOR_GROUP	0x00000200
+#endif
+#ifndef ACL_READ_EXT_ATTRS
+#define	ACL_READ_EXT_ATTRS	0x00010000
+#define	ACL_WRITE_EXT_ATTRS	0x00020000
+#define	ACL_SACL_ACCESS		0x00040000
+#endif
 
 #ifdef	__cplusplus
 extern "C" {
@@ -120,6 +134,19 @@ typedef struct ace {
  * of this bit.
  */
 #define	ACE_OWNER_RIGHTS		0x8000
+/*
+ * CREATOR_OWNER@ (with ACE_OWNER) and CREATOR_GROUP@ (with ACE_GROUP and
+ * ACE_IDENTIFIER_GROUP), draft-ietf-nfsv4-acls-update-06 8.4.3 (L8018-8056).
+ * Left out of ACE_TYPE_FLAGS like ACE_OWNER_RIGHTS.  Such an ACE is always
+ * inherit-only, so a kernel that does not know the bit sees an inherit-only
+ * OWNER@ or GROUP@, which decides nothing on the object it is on.
+ */
+#define	ACE_CREATOR			0x0100
+/* draft-ietf-nfsv4-acls-update-06 8.3.1 (L4730-4732) */
+#define	ACE_READ_EXT_ATTRS		0x00200000
+#define	ACE_WRITE_EXT_ATTRS		0x00400000
+#define	ACE_SACL_ACCESS			0x00800000
+#define	ACE_DRAFT_PERMS	(ACE_READ_EXT_ATTRS|ACE_WRITE_EXT_ATTRS|ACE_SACL_ACCESS)
 
 #define	ACE_ACCESS_ALLOWED_ACE_TYPE	0x0000
 #define	ACE_ACCESS_DENIED_ACE_TYPE	0x0001
@@ -164,7 +191,7 @@ typedef struct ace_object {
     ACE_ADD_FILE|ACE_APPEND_DATA|ACE_ADD_SUBDIRECTORY|ACE_READ_NAMED_ATTRS| \
     ACE_WRITE_NAMED_ATTRS|ACE_EXECUTE|ACE_DELETE_CHILD|ACE_READ_ATTRIBUTES| \
     ACE_WRITE_ATTRIBUTES|ACE_DELETE|ACE_READ_ACL|ACE_WRITE_ACL| \
-    ACE_WRITE_OWNER|ACE_SYNCHRONIZE)
+    ACE_WRITE_OWNER|ACE_SYNCHRONIZE|ACE_DRAFT_PERMS)
 
 #define	ACE_ALL_WRITE_PERMS (ACE_WRITE_DATA|ACE_APPEND_DATA| \
     ACE_WRITE_ATTRIBUTES|ACE_WRITE_NAMED_ATTRS|ACE_WRITE_ACL| \

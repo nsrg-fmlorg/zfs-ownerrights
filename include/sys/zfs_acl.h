@@ -192,6 +192,11 @@ typedef struct zfs_acl_ids {
 #define	ZFS_ACL_PASSTHROUGH	3
 #define	ZFS_ACL_RESTRICTED	4
 #define	ZFS_ACL_PASSTHROUGH_X	5
+/*
+ * aclmode only: a chmod as SMFULL of draft-ietf-nfsv4-acls-update-06 10.7.1.
+ * Tentative, as is the name "full".
+ */
+#define	ZFS_ACL_FULL		6
 
 struct znode;
 struct zfsvfs;
