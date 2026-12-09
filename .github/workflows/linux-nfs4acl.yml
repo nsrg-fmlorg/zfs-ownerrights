@@ -1,0 +1,87 @@
+name: linux-nfs4acl
+on:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The runner's own kernel: system.nfs4_acl comes from the handler in ZFS.
+  ownerrights:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool gawk \
+            libaio-dev libattr1-dev libblkid-dev libelf-dev libffi-dev libssl-dev \
+            libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
+            python3-setuptools linux-headers-$(uname -r) nfs4-acl-tools attr rsync zstd libtool-bin
+          chmod a+rx $HOME
+      - name: Build
+        run: |
+          ./autogen.sh
+          ./configure --enable-debug --with-config=all > configure.log
+          make -s -j$(nproc)
+      - name: Warnings in touched files
+        run: |
+          touch module/os/linux/zfs/zpl_inode.c module/os/linux/zfs/zpl_xattr.c module/os/linux/zfs/policy.c \
+            module/os/linux/zfs/zfs_acl.c module/os/linux/zfs/zfs_vnops_os.c
+          make -s -j$(nproc) 2>&1 | tee build.log
+          if grep -E '(zpl_inode|zpl_xattr|policy|zfs_acl|zfs_vfsops|zfs_vnops_os)\.c:.*(warning|error):' build.log; then exit 1; fi
+      - name: Style
+        run: make -s cstyle 2>&1 | tail -20
+      - name: nfs4-acl-tools with --xdacl
+        run: |
+          git clone -q -b xdacl-v2 https://github.com/zakinko/nfs4-acl-tools .acltools
+          (cd .acltools && git log -1 --format='%H %s' && autoreconf -fi >/dev/null 2>&1 &&
+            ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null &&
+            make -s >/dev/null && mkdir -p $GITHUB_WORKSPACE/.xdtools/bin &&
+            for t in nfs4_getfacl nfs4_setfacl; do
+              libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+            done)
+          .xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
+      - name: Checks from before the change
+        run: |
+          mkdir -p $RUNNER_TEMP/out
+          sudo ./scripts/zfs.sh
+          sudo env PATH="$PWD:$PATH" bash .github/ci/linux-nfs4acl.sh 2>&1 | tee $RUNNER_TEMP/out/linux-nfs4acl.log
+      # The tables of the tree before, with system.nfs4_acl carrying the entry.
+      - name: OWNER_RIGHTS@, the old name carrying it
+        run: |
+          sudo env PATH="$PWD:$PATH" NONOWNER_CHMOD=refused sh .github/ci/ownerrights-zfs.sh local /var/tmp/zor 2>&1 |
+            tee $RUNNER_TEMP/out/ownerrights-local.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/ownerrights-local.log
+      - name: The two names
+        if: always()
+        run: |
+          sudo env PATH="$PWD:$PATH" sh .github/ci/xdacl-zfs.sh local /var/tmp/zx 2>&1 |
+            tee $RUNNER_TEMP/out/xdacl-local.log
+          grep -q 'PASS:' $RUNNER_TEMP/out/xdacl-local.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/xdacl-local.log
+      - name: draft-06, on the machine
+        if: always()
+        run: |
+          sudo env PATH="$PWD:$PATH" sh .github/ci/draft06-zfs.sh local /var/tmp/z6 2>&1 |
+            tee $RUNNER_TEMP/out/draft06-local.log
+          grep -q 'PASS: draft06 done' $RUNNER_TEMP/out/draft06-local.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/out/draft06-local.log
+      - name: ZTS
+        if: always()
+        run: |
+          sudo apt-get install -y -qq ksh nfs4-acl-tools fio acl attr bc lsscsi parted
+          chmod a+rx $HOME
+          sudo ./scripts/zfs-helpers.sh -i
+          ./scripts/zfs-tests.sh -v -T nfsv4 2>&1 | tee $RUNNER_TEMP/out/zts.log | tail -40
+          grep -q 'nfsv4_005_pos.*PASS' $RUNNER_TEMP/out/zts.log
+          grep -q 'nfsv4_006_pos.*PASS' $RUNNER_TEMP/out/zts.log
+          ! grep -q '\[FAIL\]' $RUNNER_TEMP/out/zts.log
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-ownerrights
+          path: ${{ runner.temp }}/out
