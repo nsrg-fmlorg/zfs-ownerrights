@@ -63,14 +63,15 @@ def _dir(t, env, sess, name=None):
 
 
 def _open(sess, dh, name, cred, create=None, verf=None,
-          access=OPEN4_SHARE_ACCESS_BOTH):
+          access=OPEN4_SHARE_ACCESS_BOTH, attrs=None):
     """OPEN name in the directory dh as cred; create is a createmode4."""
     if isinstance(name, str):
         name = name.encode()
     if create is None:
         flag = openflag4(OPEN4_NOCREATE)
     else:
-        attrs = {FATTR4_MODE: 0o644} if create != EXCLUSIVE4 else {}
+        if attrs is None:
+            attrs = {FATTR4_MODE: 0o644} if create != EXCLUSIVE4 else {}
         flag = openflag4(OPEN4_CREATE, createhow4(create, attrs, verf,
                          creatverfattr(verf, attrs)))
     return sess.compound([op.putfh(dh), op.open(0,
@@ -203,6 +204,7 @@ def testTooBig(t, env):
     acl = [OWNER] + [nfsace4(ALLOW, 0, 1, b'%i' % (2000 + i))
                      for i in range(1024)]
     res = _set(sess, fh, {FATTR4_ACL: acl})
+    print("D6ER1 status %s" % res.status)
     _status(t, res, [ACLST_TOOBIG] if CHOICE else [NFS4ERR_FBIG], "1025 ACEs")
     res = _set(sess, fh, {FATTR4_ACL: acl[:1024]})
     _status(t, res, [NFS4_OK], "1024 ACEs")
@@ -431,7 +433,8 @@ def testCreatorInherit(t, env):
         nfsace4(ALLOW, 3, 0x001200a7, b'EVERYONE@'),
         nfsace4(ALLOW, 0xb, 0x00000003, CO)]))))
     name = env.testname(t)
-    res = _open(sess, dh, name, env.cred2, create=UNCHECKED4)
+    # No mode: a mode would be a chmod after the inheritance (10.10).
+    res = _open(sess, dh, name, env.cred2, create=UNCHECKED4, attrs={})
     check(res, msg="create as uid 1111")
     fh = res.resarray[-1].object
     got = _aces(_get(sess, fh, XDACL_ATTR).na41_aces)
@@ -441,7 +444,7 @@ def testCreatorInherit(t, env):
     if any(a[3] == CO for a in got):
         t.fail("the file has CREATOR_OWNER@")
     res = sess.compound([op.putfh(dh), op.create(createtype4(NF4DIR),
-                         name + b'd', {FATTR4_MODE: 0o755}),
+                         name + b'd', {}),
                          op.getfh()], credinfo=env.cred2)
     check(res, msg="mkdir as uid 1111")
     got = _aces(_get(sess, res.resarray[-1].object, XDACL_ATTR).na41_aces)

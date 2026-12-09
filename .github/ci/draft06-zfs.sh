@@ -261,7 +261,9 @@ pynfs() {
 [ -d .pynfs/nfs4.1 ] || echo "FAIL: no pynfs"
 
 server Y Y Y
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=1 pynfs "all" draft06
+D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=1 pynfs "all" \
+    D6CH1 D6CH2 D6CH3 D6ER1 D6ER2 D6E1 D6D1 D6M1 D6F1 D6F2 D6W1 D6W2 D6W3 \
+    D6W4 D6S1 D6X1 D6T1 D6A1
 server N Y Y
 D6_FS=zfs D6_CHOICE=0 D6_XDACL=1 pynfs "no ACL_Choice" D6CH1 D6CH3 D6ER1 D6ER2 D6W2
 server Y Y N
