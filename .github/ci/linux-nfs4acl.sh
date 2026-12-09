@@ -109,7 +109,8 @@ ace = struct.pack('>4I', 0, 0, 1, 6) + b'OWNER@\0\0'
 good = struct.pack('>I', 1) + ace
 keep = os.getxattr(f, 'system.nfs4_acl')
 os.setxattr(f, 'system.nfs4_acl', good)
-bad = [b'', b'\0', struct.pack('>I', 0), struct.pack('>I', 2) + ace,
+# An empty ACL is no ACL (draft-ietf-nfsv4-acls-update 5.2), so not here.
+bad = [b'', b'\0', struct.pack('>I', 2) + ace,
     struct.pack('>I', 1), good + b'\0', struct.pack('>I', 0xffffffff),
     struct.pack('>I', 1025) + ace * 1025,
     struct.pack('>5I', 1, 9, 0, 1, 6) + b'OWNER@\0\0',

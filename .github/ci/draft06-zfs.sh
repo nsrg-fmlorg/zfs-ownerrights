@@ -86,11 +86,12 @@ has "after a write of the acl: PROTECTED, no DEFAULTED" "$(acl $D/t)" "flag 0x2;
 LABEL="5.2 empty"
 echo a > $D/e; chmod 640 $D/e
 $A6 set $D/e system.nfs4_acl "0:0:0x1f01ff:OWNER@,0:0:0x1:2003,0:0:0x120081:EVERYONE@"
+m0=$(stat -c %a $D/e)
 $A6 set $D/e system.nfs4_acl ""; want "an empty acl is taken" $? 0
 a=$(acl $D/e system.nfs4_acl); echo "  $a"
 hasnt "the named ACE is gone" "$a" "2003"
 has "the mode's ACEs are there" "$a" "EVERYONE@"
-want "the mode stays" "$(stat -c %a $D/e)" 640
+want "the mode stays" "$(stat -c %a $D/e)" $m0
 
 # 8.4.1, R12 and R13: flags.
 LABEL="8.4.1 flags"
@@ -171,22 +172,24 @@ LABEL="10.7.1 chmod"
 echo a > $T/p/or
 $A6 set $T/p/or system.nfs4_xdacl "0:0:0x27:OWNER_RIGHTS@,0:0:0x1f01ff:OWNER@,0:0:0x120081:EVERYONE@"
 chmod 600 $T/p/or
-has "OWNER_RIGHTS@ left as it was" "$(acl $T/p/or)" "0 0 0x27 OWNER_RIGHTS@"
+has "OWNER_RIGHTS@ left as it was" "$(acl $T/p/or)" "0 0x0 0x27 OWNER_RIGHTS@"
 want "and the mode is what was set" "$(stat -c %a $T/p/or)" 600
 param acl_mode_old 1
 chmod 640 $T/p/or
 a=$(acl $T/p/or); echo "  old: $a"
-hasnt "acl_mode_old=1: rwx taken from it" "$a" "0 0 0x27 OWNER_RIGHTS@"
+hasnt "acl_mode_old=1: rwx taken from it" "$a" "0 0x0 0x27 OWNER_RIGHTS@"
 param acl_mode_old 0
 F=$T/f/d; mkdir $F
 $A6 set $F system.nfs4_xdacl "0:0:0x20000:OWNER_RIGHTS@,0:0:0x1f01ff:OWNER@,0:0:0x3:2001,0:0x3:0x1:2002,0:0xb:0x1:2003,2:0x10:0x1:2004,0:0:0x120081:EVERYONE@"
+want "the ACL for aclmode=full is set" $? 0
+echo "  before: $(acl $F)"
 chmod 750 $F
 a=$(acl $F); echo "  full: $a"
 hasnt "aclmode=full: the named ACE goes" "$a" " 2001;"
 has "the inheritable one becomes inherit-only" "$a" "0 0xb 0x1 2002"
 has "the inherit-only one stays" "$a" "0 0xb 0x1 2003"
 has "AUDIT stays" "$a" "2 0x10 0x1 2004"
-has "OWNER_RIGHTS@ stays" "$a" "0 0 0x20000 OWNER_RIGHTS@"
+has "OWNER_RIGHTS@ stays" "$a" "0 0x0 0x20000 OWNER_RIGHTS@"
 want "the mode" "$(stat -c %a $F)" 750
 
 # 10.5, R17: the mode from the ACL.  The round trip of every chmod, both ways.

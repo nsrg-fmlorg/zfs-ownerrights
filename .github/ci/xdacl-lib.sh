@@ -21,6 +21,9 @@ old() { nfs4_getfacl "$1" 2>/dev/null | grep -v '^#'; }
 # from master have, and know nothing of the principal either.
 oldd() { $XT/nfs4_getfacl --dacl "$1" 2>/dev/null | grep -v '^#'; }
 count() { grep -c "$OR" || true; }
+# The xdacl's value without its flag word: a write by the old port sets
+# ACL_PROTECTED on ZFS (draft-ietf-nfsv4-acls-update 8.2.3).
+noflag() { [ "${FS:-tmpfs}" = zfs ] && echo "${1#0x????????}" || echo "$1"; }
 
 # switches <xdacl 0|1> <legacy_extended 0|1> [number]: nfsd is not to be
 # told while it runs, and a client reads the number when it mounts, so the
@@ -70,12 +73,12 @@ oldport() {
 	want "the old port shows the others" "$(old $c | grep -c .)" 3
 	old $c > $W/t.txt; nfs4_setfacl -S $W/t.txt $c; R=$?
 	want "text read and written back" $R 0
-	want "text copy back changes nothing" "$(raw $s)" "$R0"
+	want "text copy back changes nothing" "$(noflag $(raw $s))" "$(noflag $R0)"
 	reset
 	val=$(getfattr -e hex -n system.nfs4_acl $c 2>/dev/null | sed -n 's/^system.nfs4_acl=//p')
 	setfattr -n system.nfs4_acl -v "$val" $c; R=$?
 	want "raw value read and written back" $R 0
-	want "raw copy back changes nothing" "$(raw $s)" "$R0"
+	want "raw copy back changes nothing" "$(noflag $(raw $s))" "$(noflag $R0)"
 	reset; nfs4_setfacl -a A::2003:r $c; R=$?
 	want "an entry added in front" $R 0; kept "added in front" $s $c $W/before.txt
 	reset; nfs4_setfacl -a A::2003:r 3 $c; R=$?
@@ -85,7 +88,8 @@ oldport() {
 	reset; nfs4_setfacl -s A::EVERYONE@:r $c; R=$?
 	want "replaced by one entry" $R 0; kept "replaced" $s $c $W/before.txt
 	reset; setfattr -n system.nfs4_acl -v 0x00000000 $c; R=$?
-	want "an empty ACL written" $R 0; kept "emptied" $s $c $W/before.txt
+	want "an empty ACL written" $R 0
+	[ "${FS:-tmpfs}" = zfs ] || kept "emptied" $s $c $W/before.txt
 	if [ "${FS:-tmpfs}" = zfs ]; then
 		# draft-ietf-nfsv4-acls-update-06 5.2: the mode's ACEs, and it.
 		want "emptied: the mode's ACEs are there" "$(full $s | grep -c EVERYONE@)" 1

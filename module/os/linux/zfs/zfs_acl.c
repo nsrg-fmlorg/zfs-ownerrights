@@ -1003,7 +1003,7 @@ mode_add_denied(mode_masks_t *m, uint32_t mask)
 }
 
 static mode_t
-zfs_mode_compute_draft(zfs_acl_t *aclp)
+zfs_mode_compute_draft(zfs_acl_t *aclp, uint64_t fuid, uint64_t fgid)
 {
 	/* For owner, group, other: which who count, and how (L8771-8782). */
 	enum { POS = 1, NEG = 2 };
@@ -1048,6 +1048,20 @@ zfs_mode_compute_draft(zfs_acl_t *aclp)
 				break;
 			case ACE_EVERYONE:
 				w = 2;
+				break;
+			/*
+			 * An ACE for the owner or the owning group by id is
+			 * theirs, as zfs_mode_compute() has always taken it.
+			 */
+			case 0:
+				if (who != fuid)
+					continue;
+				w = 0;
+				break;
+			case ACE_IDENTIFIER_GROUP:
+				if (who != fgid)
+					continue;
+				w = 1;
 				break;
 			default:
 				continue;
@@ -1247,7 +1261,7 @@ zfs_mode_compute_fs(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
 
 	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && !zfs_acl_mode_old)
 		mode = (mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
-		    zfs_mode_compute_draft(aclp);
+		    zfs_mode_compute_draft(aclp, fuid, fgid);
 	return (mode);
 }
 

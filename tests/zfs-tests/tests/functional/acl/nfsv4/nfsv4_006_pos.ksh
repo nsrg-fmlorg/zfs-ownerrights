@@ -63,6 +63,9 @@ typeset uid=$(id -u $ZFS_ACL_STAFF1)
 
 # The flag word of a dacl (RFC 8881 6.4.3.2), the count, the entries.
 typeset whole=0000000000000003$owner$rights$every
+# A write by system.nfs4_acl sets ACL_PROTECTED (draft-ietf-nfsv4-acls-update
+# 8.2.3): the same entries with that flag.
+typeset protected=00000002${whole#00000000}
 log_must touch $f
 log_must setfattr -n system.nfs4_xdacl -v 0x$whole $f
 log_must test "$(xdacl)" = $whole
@@ -75,7 +78,7 @@ log_mustnot eval "nfs4_getfacl $f | grep -q OWNER_RIGHTS@"
 typeset acl=$(getfattr --absolute-names -e hex -n system.nfs4_acl $f | \
     sed -n 's/^system.nfs4_acl=//p')
 log_must setfattr -n system.nfs4_acl -v $acl $f
-log_must test "$(xdacl)" = $whole
+log_must test "$(xdacl)" = $protected
 
 # An entry added in front leaves it behind one entry, as it was.
 log_must nfs4_setfacl -a A::$uid:r $f
