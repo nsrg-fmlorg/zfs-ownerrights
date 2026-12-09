@@ -95,7 +95,7 @@ jobs:
         timeout-minutes: 40
         run: |
           sudo useradd -M -N -u 2009 -g 100 d6u
-          printf '[General]\nDomain = localdomain\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n' | sudo tee /etc/idmapd.conf
+          printf '[General]\nDomain = localdomain\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n[Mapping]\nNobody-User = nobody\nNobody-Group = nogroup\n' | sudo tee /etc/idmapd.conf
           cd $HOME/linux
           vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
             --exec "D6_IDNAME=d6u@localdomain sh $GITHUB_WORKSPACE/.github/ci/draft06-zfs.sh nfs /run/z6 $GITHUB_WORKSPACE" 2>&1 |
