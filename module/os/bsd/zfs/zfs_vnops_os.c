@@ -5028,14 +5028,15 @@ zfs_netbsd_access(void *v)
 	int error = 0;
 
 	/*
-	 * VAPPEND without VWRITE asks for append_data alone, which
-	 * zfs_zaccess_rwx() has no bit for; the NFSv4 server asks it of a
-	 * WRITE at the end of a file (draft-ietf-nfsv4-acls-update-06 8.3.6).
+	 * VWRITE with VAPPEND asks for append_data alone, as genfs reads it
+	 * (genfs_can_access_acl_nfs4()), which zfs_zaccess_rwx() has no bit
+	 * for; the NFSv4 server asks it of a WRITE at the end of a file
+	 * (draft-ietf-nfsv4-acls-update-06 8.3.6).
 	 */
-	if ((accmode & (VAPPEND | VWRITE)) == VAPPEND) {
+	if ((accmode & (VAPPEND | VWRITE)) == (VAPPEND | VWRITE)) {
 		error = zfs_access(zp, ACE_APPEND_DATA, V_ACE_MASK,
 		    ap->a_cred);
-		accmode &= ~VAPPEND;
+		accmode &= ~(VAPPEND | VWRITE);
 	}
 	if (error == 0 && (accmode & (VREAD | VWRITE | VEXEC | VAPPEND)))
 		error = zfs_access(zp, accmode & (VREAD | VWRITE | VEXEC |
