@@ -291,10 +291,10 @@ if [ -n "${D6_IDNAME:-}" ] && command -v rpc.idmapd >/dev/null; then
 	done
 	echo "  idmapd: $(pgrep -l rpc.idmapd)"
 	D6_FS=zfs D6I=$D6_IDNAME pynfs "idmapd" D6I1
-	a=$(acl $D/py/testIdentifierGroup system.nfs4_acl)
+	a=$(acl $D/py/tmp/testIdentifierGroup system.nfs4_acl)
 	echo "  on the server: $a"
 	LABEL="8.4.1 identifier group"
-	has "kept as the user" "$a" "0 0 0x1 $(id -u ${D6_IDNAME%@*})"
+	has "kept as the user" "$a" "0 0x0 0x1 $(id -u ${D6_IDNAME%@*})"
 	echo Y > $NP/nfs4_disable_idmapping
 else
 	echo "NOTE: 8.4.1 identifier group: no idmapd, not run"
