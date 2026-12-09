@@ -47,6 +47,7 @@
 #include <sys/dmu_objset.h>
 #include <sys/spa.h>
 #include <sys/zfeature.h>
+#include <sys/mod.h>
 #include <acl/acl_common.h>
 
 
