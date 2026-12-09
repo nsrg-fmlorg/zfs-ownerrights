@@ -46,5 +46,10 @@ uint64_t zfs_mode_compute(uint64_t, zfs_acl_t *,
     uint64_t *, uint64_t, uint64_t);
 int zfs_acl_chown_setattr(struct znode *);
 boolean_t zfs_acl_owner_rights(struct znode *);
+int zfs_zaccess_extattr(struct znode *, uint32_t, cred_t *);
+int zfs_aclset_chmod(struct znode *, zfs_acl_t *, cred_t *, dmu_tx_t *);
+extern int zfs_acl_delete_old;
+extern int zfs_acl_mode_old;
+extern int zfs_acl_trivial_old;
 
 #endif

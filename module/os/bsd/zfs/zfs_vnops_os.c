@@ -2637,7 +2637,7 @@ zfs_setattr(znode_t *zp, vattr_t *vap, int flags, cred_t *cr)
 		    &new_mode, sizeof (new_mode));
 		zp->z_mode = new_mode;
 		ASSERT3P(aclp, !=, NULL);
-		err = zfs_aclset_common(zp, aclp, cr, tx);
+		err = zfs_aclset_chmod(zp, aclp, cr, tx);
 		ASSERT0(err);
 		if (zp->z_acl_cached)
 			zfs_acl_free(zp->z_acl_cached);
@@ -3876,6 +3876,43 @@ zfs_pathconf(vnode_t *vp, int cmd, ulong_t *valp, cred_t *cr,
 		*valp = ACL_MAX_ENTRIES;
 		return (0);
 
+#ifdef _PC_ACL_NFS4_CHOICE
+	/*
+	 * The choices of draft-ietf-nfsv4-acls-update-06 5.9.2 that are this
+	 * file system's, as bits numbered as acc4bitnums (L2414-2437), for
+	 * a server that returns ACL_Choice: what a chmod does to the ACL by
+	 * aclmode (discard SMJUST3, full SMFULL, the others SMOLD: they keep
+	 * the rest of the ACL in the ways RFC 8881 6.4.1.1 allows), deletion
+	 * (SVTX, by 8.3.20, or SVTXOLD), full inheritance (INHFULL), and the
+	 * special identifiers kept under the feature (ORIGHTSWHO, CRWHO).
+	 */
+	case _PC_ACL_NFS4_CHOICE:
+		zp = VTOZ(vp);
+		zfsvfs = zp->z_zfsvfs;
+		if ((error = zfs_enter_verify_zp(zfsvfs, zp, FTAG)) != 0)
+			return (error);
+		*valp = 0;
+		if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4) {
+			*valp |= 1UL << (zfsvfs->z_acl_mode == ZFS_ACL_DISCARD ?
+			    8 : zfsvfs->z_acl_mode == ZFS_ACL_FULL ? 10 : 9);
+			*valp |= 1UL << (zfs_acl_delete_old ? 19 : 18);
+			*valp |= 1UL << 14;
+			if (spa_feature_is_enabled(dmu_objset_spa(zfsvfs->z_os),
+			    SPA_FEATURE_ACL_OWNER_RIGHTS))
+				*valp |= 1UL << 20 | 1UL << 21;
+		}
+		zfs_exit(zfsvfs, FTAG);
+		return (0);
+
+	/*
+	 * The ACEs that VOP_SETACL is sure to take: chmod(2) may split each
+	 * one in two and add six, which must still fit (zfs_netbsd_setacl()).
+	 */
+	case _PC_ACL_NFS4_LIMIT:
+		*valp = (ACL_MAX_ENTRIES - 6) / 2;
+		return (0);
+#endif
+
 	default:
 		return (EOPNOTSUPP);
 	}
@@ -4136,6 +4173,27 @@ zfs_getextattr_impl(struct vop_getextattr_args *ap, boolean_t alt)
 }
 
 /*
+ * extattr_check_cred(), but in the user namespace the ACL's
+ * READ_EXT_ATTRS or WRITE_EXT_ATTRS decides where an ACE that applies names
+ * it (draft-ietf-nfsv4-acls-update-06 8.3.1, L5531); elsewhere, as before.
+ * The named attributes of the NFSv4 server are these attributes too.
+ */
+static int
+zfs_extattr_access(vnode_t *vp, int attrnamespace, cred_t *cr,
+    uint32_t mask, accmode_t accmode)
+{
+	int error;
+
+	if (attrnamespace == EXTATTR_NAMESPACE_USER && cr != NOCRED &&
+	    VTOZ(vp)->z_zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4) {
+		error = zfs_zaccess_extattr(VTOZ(vp), mask, cr);
+		if (error >= 0)
+			return (error);
+	}
+	return (extattr_check_cred(vp, attrnamespace, cr, accmode));
+}
+
+/*
  * Vnode operation to retrieve a named extended attribute.
  */
 static int
@@ -4152,8 +4210,8 @@ zfs_netbsd_getextattr(void *v)
 	if (!(zfsvfs->z_flags & ZSB_XATTR))
 		return (SET_ERROR(EOPNOTSUPP));
 
-	error = extattr_check_cred(ap->a_vp, ap->a_attrnamespace,
-	    ap->a_cred, VREAD);
+	error = zfs_extattr_access(ap->a_vp, ap->a_attrnamespace,
+	    ap->a_cred, ACE_READ_EXT_ATTRS, VREAD);
 	if (error != 0)
 		return (SET_ERROR(error));
 
@@ -4267,8 +4325,8 @@ zfs_netbsd_deleteextattr(void *v)
 	if (!(zfsvfs->z_flags & ZSB_XATTR))
 		return (SET_ERROR(EOPNOTSUPP));
 
-	error = extattr_check_cred(ap->a_vp, ap->a_attrnamespace,
-	    ap->a_cred, VWRITE);
+	error = zfs_extattr_access(ap->a_vp, ap->a_attrnamespace,
+	    ap->a_cred, ACE_WRITE_EXT_ATTRS, VWRITE);
 	if (error != 0)
 		return (SET_ERROR(error));
 
@@ -4464,8 +4522,8 @@ zfs_netbsd_setextattr(void *v)
 	if (!(zfsvfs->z_flags & ZSB_XATTR))
 		return (SET_ERROR(EOPNOTSUPP));
 
-	error = extattr_check_cred(ap->a_vp, ap->a_attrnamespace,
-	    ap->a_cred, VWRITE);
+	error = zfs_extattr_access(ap->a_vp, ap->a_attrnamespace,
+	    ap->a_cred, ACE_WRITE_EXT_ATTRS, VWRITE);
 	if (error != 0)
 		return (SET_ERROR(error));
 
@@ -4661,8 +4719,8 @@ zfs_netbsd_listextattr(void *v)
 	if (!(zfsvfs->z_flags & ZSB_XATTR))
 		return (SET_ERROR(EOPNOTSUPP));
 
-	error = extattr_check_cred(ap->a_vp, ap->a_attrnamespace,
-	    ap->a_cred, VREAD);
+	error = zfs_extattr_access(ap->a_vp, ap->a_attrnamespace,
+	    ap->a_cred, ACE_READ_EXT_ATTRS, VREAD);
 	if (error != 0)
 		return (SET_ERROR(error));
 
@@ -4969,7 +5027,17 @@ zfs_netbsd_access(void *v)
 	accmode_t accmode = ap->a_accmode;
 	int error = 0;
 
-	if (accmode & (VREAD | VWRITE | VEXEC | VAPPEND))
+	/*
+	 * VAPPEND without VWRITE asks for append_data alone, which
+	 * zfs_zaccess_rwx() has no bit for; the NFSv4 server asks it of a
+	 * WRITE at the end of a file (draft-ietf-nfsv4-acls-update-06 8.3.6).
+	 */
+	if ((accmode & (VAPPEND | VWRITE)) == VAPPEND) {
+		error = zfs_access(zp, ACE_APPEND_DATA, V_ACE_MASK,
+		    ap->a_cred);
+		accmode &= ~VAPPEND;
+	}
+	if (error == 0 && (accmode & (VREAD | VWRITE | VEXEC | VAPPEND)))
 		error = zfs_access(zp, accmode & (VREAD | VWRITE | VEXEC |
 		    VAPPEND), 0, ap->a_cred);
 	if (error == 0 && (accmode & ~(VREAD | VWRITE | VEXEC | VAPPEND))) {
@@ -5417,7 +5485,9 @@ zfs_netbsd_acl_check(const struct acl *aclp, int is_directory)
 	int i, error;
 
 	for (i = 0; i < aclp->acl_cnt; i++) {
-		if (aclp->acl_entry[i].ae_tag == ACL_OWNER_RIGHTS)
+		if (aclp->acl_entry[i].ae_tag == ACL_OWNER_RIGHTS ||
+		    aclp->acl_entry[i].ae_tag == ACL_CREATOR_OWNER ||
+		    aclp->acl_entry[i].ae_tag == ACL_CREATOR_GROUP)
 			break;
 	}
 	if (i == aclp->acl_cnt)
@@ -5426,8 +5496,27 @@ zfs_netbsd_acl_check(const struct acl *aclp, int is_directory)
 	copy = kmem_alloc(sizeof (*copy), KM_SLEEP);
 	memcpy(copy, aclp, sizeof (*copy));
 	for (i = 0; i < copy->acl_cnt; i++) {
-		if (copy->acl_entry[i].ae_tag == ACL_OWNER_RIGHTS)
+		switch (copy->acl_entry[i].ae_tag) {
+		case ACL_OWNER_RIGHTS:
 			copy->acl_entry[i].ae_tag = ACL_USER_OBJ;
+			break;
+		/*
+		 * The same of CREATOR_OWNER@ and CREATOR_GROUP@, which
+		 * draft-ietf-nfsv4-acls-update-06 8.4.3 allows only in
+		 * inherit-only entries (L8018-8021).
+		 */
+		case ACL_CREATOR_OWNER:
+		case ACL_CREATOR_GROUP:
+			if (!(copy->acl_entry[i].ae_flags &
+			    ACL_ENTRY_INHERIT_ONLY)) {
+				kmem_free(copy, sizeof (*copy));
+				return (SET_ERROR(EINVAL));
+			}
+			copy->acl_entry[i].ae_tag =
+			    copy->acl_entry[i].ae_tag == ACL_CREATOR_OWNER ?
+			    ACL_USER_OBJ : ACL_GROUP_OBJ;
+			break;
+		}
 	}
 	error = acl_nfs4_check(copy, is_directory);
 	kmem_free(copy, sizeof (*copy));

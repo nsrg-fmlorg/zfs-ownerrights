@@ -214,10 +214,23 @@ cacl_malloc(void **ptr, size_t size)
 	acl[0][index++].a_access_mask = mask; \
 }
 
+/* See acl_trivial_access_masks(); a ZFS_MODULE_PARAM in zfs_acl.c. */
+int zfs_acl_trivial_old = 0;
+
 void
 acl_trivial_access_masks(mode_t mode, boolean_t isdir, trivial_acl_t *masks)
 {
-	uint32_t read_mask = ACE_READ_DATA;
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 6.3 (L3333-3339): READ_EXT_ATTRS
+	 * with read, unless zfs_acl_trivial_old.  READ_NAMED_ATTRS,
+	 * READ_ATTRIBUTES and READ_ACL (L3325-3343) are always in the ACEs
+	 * below.  DELETE (L3345) is not added: a kernel that decides deletion
+	 * by RFC 8881 6.2.1.3.2 (zfs_acl_delete_old, or one that does not
+	 * know of this) would let anyone delete a file whose ACL is the mode's;
+	 * by 8.3.20 a DELETE that is not named is allowed anyway.
+	 */
+	uint32_t read_mask = ACE_READ_DATA |
+	    (zfs_acl_trivial_old ? 0 : ACE_READ_EXT_ATTRS);
 	uint32_t write_mask = ACE_WRITE_DATA|ACE_APPEND_DATA;
 	uint32_t execute_mask = ACE_EXECUTE;
 
