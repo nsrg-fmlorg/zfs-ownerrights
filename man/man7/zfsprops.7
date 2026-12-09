@@ -664,7 +664,7 @@ The
 property does not apply to POSIX ACLs.
 .It Xo
 .Sy aclmode Ns = Ns Sy discard Ns | Ns Sy groupmask Ns | Ns
-.Sy passthrough Ns | Ns Sy restricted Ns
+.Sy passthrough Ns | Ns Sy restricted Ns | Ns Sy full Ns
 .Xc
 Controls how an ACL is modified during chmod(2) and how inherited ACEs
 are modified by the file creation mode:
@@ -700,6 +700,29 @@ on a file or directory with a non-trivial ACL when
 is set to
 .Sy restricted ,
 you must first remove all ACL entries which do not represent the current mode.
+.It Sy full
+On Linux, under
+.Sy acltype Ns = Ns Sy nfsv4 .
+The mode replaces what the ACL grants the file or directory itself and leaves
+inheritance alone, as draft-ietf-nfsv4-acls-update-06 describes for a server
+that sets ACC4BN_SMFULL:
+.Sy AUDIT
+and
+.Sy ALARM
+entries and inherit-only entries stay, an inheritable entry that is also in
+effect becomes inherit-only, the entries for named users and groups go, and
+those for
+.Sy owner@ ,
+.Sy group@
+and
+.Sy everyone@
+are made again from the mode.
+Entries for
+.Sy OWNER_RIGHTS@ ,
+.Sy CREATOR_OWNER@
+and
+.Sy CREATOR_GROUP@
+stay as they are.
 .El
 .It Sy acltype Ns = Ns Sy off Ns | Ns Sy nfsv4 Ns | Ns Sy posix
 Controls whether ACLs are enabled and if so what type of ACL to use.

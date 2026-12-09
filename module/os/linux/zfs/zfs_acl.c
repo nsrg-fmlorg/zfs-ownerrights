@@ -89,6 +89,37 @@
  */
 #define	OWNER_RIGHTS_MASK (ACE_READ_ACL|ACE_WRITE_ACL)
 
+/*
+ * Where draft-ietf-nfsv4-acls-update-06 changes what RFC 8881 had, ZFS does
+ * what the draft says, and each of these set to 1 goes back to the old way.
+ *
+ * zfs_acl_delete_old: 8.3.20 (L7273) has deletion need the directory's
+ * check and also the target's ACE_DELETE not being denied; RFC 8881
+ * 6.2.1.3.2 let either one do, which this brings back.
+ *
+ * zfs_acl_trivial_old: 6.3 (L3333-3343) puts ACE4_READ_EXT_ATTRS in the
+ * ACEs made from the read bits.  ACE_DELETE, which 6.3 also asks for, is not
+ * put in: a kernel or setting that has the old rule for deletion would let
+ * anyone delete with it.  The default in zfs_zaccess_delete() lets an
+ * unspecified ACE_DELETE pass, which comes to the same.
+ *
+ * zfs_acl_mode_old: 10.5 (L8741-8852) computes the mode from OWNER@,
+ * GROUP@ and EVERYONE@ alone; this brings back zfs_mode_compute()'s own
+ * way, and with it the rwx that a chmod takes from OWNER_RIGHTS@ (10.7.1
+ * L9089-9091 has that ACE left unmodified).
+ *
+ * zfs_acl_ext_attrs_old: 8.3.7 and 8.3.8 put user extended attributes under
+ * ACE4_READ_EXT_ATTRS and ACE4_WRITE_EXT_ATTRS, which ACLs written before
+ * do not have.  This leaves them to read and write data alone.
+ */
+int zfs_acl_delete_old = 0;
+static int zfs_acl_trivial_old = 0;
+static int zfs_acl_mode_old = 0;
+int zfs_acl_ext_attrs_old = 0;
+
+/* The mask bits draft-ietf-nfsv4-acls-update-06 8.3.1 adds (L4730-4732). */
+#define	ACE_EXT_PERMS	(ACE_READ_EXT_ATTRS|ACE_WRITE_EXT_ATTRS|ACE_SACL_ACCESS)
+
 #define	OGE_CLEAR	(ACE_READ_DATA|ACE_LIST_DIRECTORY|ACE_WRITE_DATA| \
     ACE_ADD_FILE|ACE_APPEND_DATA|ACE_ADD_SUBDIRECTORY|ACE_EXECUTE)
 
@@ -528,6 +559,11 @@ zfs_acl_valid_ace_type(uint_t type, uint_t flags)
 
 	if ((flags & ACE_OWNER_RIGHTS) && (flags & ACE_TYPE_FLAGS) != ACE_OWNER)
 		return (B_FALSE);
+	/* CREATOR_OWNER@ is OWNER@ with the bit, CREATOR_GROUP@ GROUP@. */
+	if ((flags & ACE_CREATOR) && ((flags & ACE_OWNER_RIGHTS) ||
+	    ((flags & ACE_TYPE_FLAGS) != ACE_OWNER &&
+	    (flags & ACE_TYPE_FLAGS) != OWNING_GROUP)))
+		return (B_FALSE);
 
 	switch (type) {
 	case ALLOW:
@@ -547,13 +583,37 @@ zfs_acl_valid_ace_type(uint_t type, uint_t flags)
 }
 
 static boolean_t
-zfs_ace_valid(umode_t obj_mode, zfs_acl_t *aclp, uint16_t type, uint16_t iflags)
+zfs_ace_valid(umode_t obj_mode, zfs_acl_t *aclp, uint16_t type, uint16_t iflags,
+    uint32_t mask)
 {
 	/*
 	 * first check type of entry
 	 */
 
 	if (!zfs_acl_valid_ace_type(type, iflags))
+		return (B_FALSE);
+
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 8.3.12 (L5702-5703): SACL_ACCESS
+	 * only in AUDIT and ALARM ACEs, NFS4ERR_INVAL in others.
+	 */
+	if ((mask & ACE_SACL_ACCESS) && (type == ALLOW || type == DENY))
+		return (B_FALSE);
+
+	/*
+	 * 8.4.3 (L8008-8018): CREATOR_OWNER@ and CREATOR_GROUP@ only in an
+	 * inherit-only ACE, NFS4ERR_INVAL otherwise.
+	 */
+	if ((iflags & ACE_CREATOR) && !(iflags & ACE_INHERIT_ONLY_ACE))
+		return (B_FALSE);
+
+	/*
+	 * 8.4.1 (L7823-7832): the inheritance flags on an ACE of a file that
+	 * is not a directory mean nothing, and are an error.
+	 */
+	if (!S_ISDIR(obj_mode) && (iflags & (ACE_FILE_INHERIT_ACE|
+	    ACE_DIRECTORY_INHERIT_ACE|ACE_NO_PROPAGATE_INHERIT_ACE|
+	    ACE_INHERIT_ONLY_ACE)))
 		return (B_FALSE);
 
 	switch (type) {
@@ -691,7 +751,8 @@ zfs_copy_ace_2_fuid(zfsvfs_t *zfsvfs, umode_t obj_mode, zfs_acl_t *aclp,
 		 * Make sure ACE is valid
 		 */
 		if (zfs_ace_valid(obj_mode, aclp, aceptr->z_hdr.z_type,
-		    aceptr->z_hdr.z_flags) != B_TRUE)
+		    aceptr->z_hdr.z_flags,
+		    aceptr->z_hdr.z_access_mask) != B_TRUE)
 			return (SET_ERROR(EINVAL));
 
 		switch (acep->a_type) {
@@ -798,7 +859,7 @@ zfs_copy_ace_2_oldace(umode_t obj_mode, zfs_acl_t *aclp, ace_t *acep,
 		 * Make sure ACE is valid
 		 */
 		if (zfs_ace_valid(obj_mode, aclp, aceptr->z_type,
-		    aceptr->z_flags) != B_TRUE)
+		    aceptr->z_flags, aceptr->z_access_mask) != B_TRUE)
 			return (SET_ERROR(EINVAL));
 	}
 	*size = (caddr_t)aceptr - (caddr_t)z_acl;
@@ -910,6 +971,111 @@ zfs_set_ace(zfs_acl_t *aclp, void *acep, uint32_t access_mask,
 	if ((type != ACE_OWNER && type != OWNING_GROUP &&
 	    type != ACE_EVERYONE))
 		aclp->z_ops->ace_who_set(acep, fuid);
+}
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 10.5 (L8741-8852).  For each of the three
+ * sets of bits the ACL is gone through in order, OWNER@, GROUP@ and
+ * EVERYONE@ counting for the bits as below, and a bit is set if what it
+ * needs is in Allowed and not in Denied.  The draft lets the server count
+ * the ALLOWs of named users and groups for the group bits (L8786-8790); this
+ * one does not, so ACC4BN_NEINGM is clear.  OWNER_RIGHTS@ is none of the
+ * three (L8771-8782).
+ */
+typedef struct {
+	uint32_t allowed;
+	uint32_t denied;
+} mode_masks_t;
+
+static void
+mode_add_allowed(mode_masks_t *m, uint32_t mask)
+{
+	m->allowed |= mask & ~m->denied;
+}
+
+static void
+mode_add_denied(mode_masks_t *m, uint32_t mask)
+{
+	uint32_t ov = m->allowed & mask;
+
+	m->allowed &= ~ov;
+	m->denied |= mask & ~ov;
+}
+
+static mode_t
+zfs_mode_compute_draft(zfs_acl_t *aclp, uint64_t fuid, uint64_t fgid)
+{
+	/* For owner, group, other: which who count, and how (L8771-8782). */
+	enum { POS = 1, NEG = 2 };
+	static const uint8_t how[3][3] = {
+		/* OWNER@, GROUP@, EVERYONE@ */
+		{ POS, POS, POS },
+		{ NEG, POS, POS },
+		{ NEG, NEG, POS },
+	};
+	static const mode_t bits[3][3] = {
+		{ S_IRUSR, S_IWUSR, S_IXUSR },
+		{ S_IRGRP, S_IWGRP, S_IXGRP },
+		{ S_IROTH, S_IWOTH, S_IXOTH },
+	};
+	/* BitsNeeded, the acms_needed of ACL_Choice */
+	static const uint32_t needed[3] = {
+		ACE_READ_DATA, ACE_WRITE_DATA, ACE_EXECUTE
+	};
+	mode_t mode = 0;
+
+	for (int set = 0; set < 3; set++) {
+		mode_masks_t m = { 0, 0 };
+		void *acep = NULL;
+		uint64_t who;
+		uint32_t access_mask;
+		uint16_t iflags, type;
+
+		while ((acep = zfs_acl_next_ace(aclp, acep, &who,
+		    &access_mask, &iflags, &type))) {
+			int w;
+
+			if ((type != ALLOW && type != DENY) ||
+			    (iflags & (ACE_INHERIT_ONLY_ACE|ACE_OWNER_RIGHTS|
+			    ACE_CREATOR)))
+				continue;
+			switch (iflags & ACE_TYPE_FLAGS) {
+			case ACE_OWNER:
+				w = 0;
+				break;
+			case OWNING_GROUP:
+				w = 1;
+				break;
+			case ACE_EVERYONE:
+				w = 2;
+				break;
+			/*
+			 * An ACE for the owner or the owning group by id is
+			 * theirs, as zfs_mode_compute() has always taken it.
+			 */
+			case 0:
+				if (who != fuid)
+					continue;
+				w = 0;
+				break;
+			case ACE_IDENTIFIER_GROUP:
+				if (who != fgid)
+					continue;
+				w = 1;
+				break;
+			default:
+				continue;
+			}
+			if (how[set][w] == POS && type == ALLOW)
+				mode_add_allowed(&m, access_mask);
+			else if (type == DENY)
+				mode_add_denied(&m, access_mask);
+		}
+		for (int b = 0; b < 3; b++)
+			if ((m.allowed & ~m.denied & needed[b]) == needed[b])
+				mode |= bits[set][b];
+	}
+	return (mode);
 }
 
 /*
@@ -1081,6 +1247,25 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 }
 
 /*
+ * zfs_mode_compute() for a file of this file system.  ZFS keeps an ACL and
+ * computes the mode from it under every acltype; only under nfsv4 is the
+ * ACL the client's, and the mode the draft's computation of it.
+ * ZFS_NO_EXECS_DENIED stays as zfs_mode_compute() has it: it says whether
+ * an ACE can refuse execute, which is not a question of the mode.
+ */
+uint64_t
+zfs_mode_compute_fs(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
+    uint64_t *pflags, uint64_t fuid, uint64_t fgid)
+{
+	uint64_t mode = zfs_mode_compute(fmode, aclp, pflags, fuid, fgid);
+
+	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && !zfs_acl_mode_old)
+		mode = (mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
+		    zfs_mode_compute_draft(aclp, fuid, fgid);
+	return (mode);
+}
+
+/*
  * Read an external acl object.  If the intent is to modify, always
  * create a new acl and leave any cached acl in place.
  */
@@ -1198,7 +1383,7 @@ zfs_acl_chown_setattr(znode_t *zp)
 	error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE);
 	if (error == 0 && aclp->z_acl_count > 0)
 		zp->z_mode = ZTOI(zp)->i_mode =
-		    zfs_mode_compute(zp->z_mode, aclp,
+		    zfs_mode_compute_fs(ZTOZSB(zp), zp->z_mode, aclp,
 		    &zp->z_pflags, KUID_TO_SUID(ZTOI(zp)->i_uid),
 		    KGID_TO_SGID(ZTOI(zp)->i_gid));
 
@@ -1231,6 +1416,14 @@ acl_trivial_access_masks(mode_t mode, boolean_t isdir, trivial_acl_t *masks)
 	uint32_t read_mask = ACE_READ_DATA;
 	uint32_t write_mask = ACE_WRITE_DATA|ACE_APPEND_DATA;
 	uint32_t execute_mask = ACE_EXECUTE;
+	/* The extended attributes, as the named ones are below. */
+	uint32_t owner_ext = 0;
+
+	/* draft-ietf-nfsv4-acls-update-06 6.3 (L3333-3338) */
+	if (!zfs_acl_trivial_old) {
+		read_mask |= ACE_READ_EXT_ATTRS;
+		owner_ext = ACE_WRITE_EXT_ATTRS;
+	}
 
 	if (isdir)
 		write_mask |= ACE_DELETE_CHILD;
@@ -1262,7 +1455,7 @@ acl_trivial_access_masks(mode_t mode, boolean_t isdir, trivial_acl_t *masks)
 
 	masks->owner = ACE_WRITE_ATTRIBUTES|ACE_WRITE_OWNER|ACE_WRITE_ACL|
 	    ACE_WRITE_NAMED_ATTRS|ACE_READ_ACL|ACE_READ_ATTRIBUTES|
-	    ACE_READ_NAMED_ATTRS|ACE_SYNCHRONIZE;
+	    ACE_READ_NAMED_ATTRS|ACE_SYNCHRONIZE|owner_ext;
 	if (mode & S_IRUSR)
 		masks->owner |= read_mask;
 	if (mode & S_IWUSR)
@@ -1287,6 +1480,53 @@ acl_trivial_access_masks(mode_t mode, boolean_t isdir, trivial_acl_t *masks)
 		masks->everyone |= write_mask;
 	if (mode & S_IXOTH)
 		masks->everyone |= execute_mask;
+}
+
+/*
+ * The ACEs a mode makes, as zfs_acl_chmod() makes them for a file with no
+ * other ACE: at most six.  For an ACL set empty, which means none.
+ */
+int
+zfs_acl_trivial_aces(uint64_t mode, boolean_t isdir, ace_t *aces)
+{
+	struct {
+		uint32_t mask;
+		uint16_t flags;
+		uint16_t type;
+	} t[6];
+	trivial_acl_t masks;
+	int i, n = 0;
+
+	acl_trivial_access_masks((mode_t)mode, isdir, &masks);
+	t[0].mask = masks.allow0;
+	t[0].flags = ACE_OWNER;
+	t[0].type = ALLOW;
+	t[1].mask = masks.deny1;
+	t[1].flags = ACE_OWNER;
+	t[1].type = DENY;
+	t[2].mask = masks.deny2;
+	t[2].flags = OWNING_GROUP;
+	t[2].type = DENY;
+	t[3].mask = masks.owner;
+	t[3].flags = ACE_OWNER;
+	t[3].type = ALLOW;
+	t[4].mask = masks.group;
+	t[4].flags = OWNING_GROUP;
+	t[4].type = ALLOW;
+	t[5].mask = masks.everyone;
+	t[5].flags = ACE_EVERYONE;
+	t[5].type = ALLOW;
+	/* The first three only when the mode needs them, as there. */
+	for (i = 0; i < 6; i++) {
+		if (i < 3 && t[i].mask == 0)
+			continue;
+		aces[n].a_who = -1;
+		aces[n].a_access_mask = t[i].mask;
+		aces[n].a_flags = t[i].flags;
+		aces[n].a_type = t[i].type;
+		n++;
+	}
+	return (n);
 }
 
 /*
@@ -1355,7 +1595,7 @@ ace_trivial_common(void *acep, int aclcnt,
 		if (type == ACE_ACCESS_ALLOWED_ACE_TYPE &&
 		    (!(flags & ACE_OWNER) && (mask &
 		    (ACE_WRITE_OWNER|ACE_WRITE_ACL| ACE_WRITE_ATTRIBUTES|
-		    ACE_WRITE_NAMED_ATTRS))))
+		    ACE_WRITE_NAMED_ATTRS|ACE_WRITE_EXT_ATTRS))))
 			return (1);
 
 	}
@@ -1385,7 +1625,7 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 
 	mode = zp->z_mode;
 
-	mode = zfs_mode_compute(mode, aclp, &zp->z_pflags,
+	mode = zfs_mode_compute_fs(zfsvfs, mode, aclp, &zp->z_pflags,
 	    KUID_TO_SUID(ZTOI(zp)->i_uid), KGID_TO_SGID(ZTOI(zp)->i_gid));
 
 	zp->z_mode = ZTOI(zp)->i_mode = mode;
@@ -1525,9 +1765,40 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 	return (sa_bulk_update(zp->z_sa_hdl, bulk, count, tx));
 }
 
+/*
+ * aclmode=full is ACC4BN_SMFULL, draft-ietf-nfsv4-acls-update-06 10.7.1
+ * (L9040-9098): the mode replaces what the ACL grants this object and
+ * nothing else.  AUDIT and ALARM ACEs and inherit-only ACEs stay; an ACE
+ * that is inherited and also in effect becomes inherit-only; the ACEs of
+ * named users and groups and of OWNER@, GROUP@ and EVERYONE@ go, the last
+ * three made again from the mode; OWNER_RIGHTS@ and the other special
+ * identifiers stay as they were.
+ */
+static boolean_t
+zfs_acl_chmod_full_keeps(boolean_t isdir, uint16_t type, uint16_t *iflags)
+{
+	if (type != ALLOW && type != DENY)
+		return (B_TRUE);
+	if ((*iflags & ACE_INHERIT_ONLY_ACE) && !(*iflags & ACE_INHERITED_ACE))
+		return (B_TRUE);
+	if (*iflags & (ACE_OWNER_RIGHTS|ACE_CREATOR))
+		return (B_TRUE);
+	if (isdir &&
+	    (*iflags & (ACE_FILE_INHERIT_ACE|ACE_DIRECTORY_INHERIT_ACE))) {
+		*iflags |= ACE_INHERIT_ONLY_ACE;
+		return (B_TRUE);
+	}
+	return (B_FALSE);
+}
+
+/*
+ * nfsv4 says the ACL is the client's (acltype=nfsv4): the mode is then
+ * computed as draft-ietf-nfsv4-acls-update-06 10.5 has it, unless
+ * zfs_acl_mode_old, and an OWNER_RIGHTS@ ACE is left alone (10.7.1).
+ */
 static void
 zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
-    boolean_t discard, zfs_acl_t *aclp)
+    boolean_t discard, boolean_t full, boolean_t nfsv4, zfs_acl_t *aclp)
 {
 	void		*acep = NULL;
 	uint64_t	who;
@@ -1582,11 +1853,16 @@ zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
 		 * gives up the bits of the mode.
 		 */
 		if (iflags & ACE_OWNER_RIGHTS) {
-			if (!(iflags & ACE_INHERIT_ONLY_ACE))
+			/* zfs_acl_mode_old: see there. */
+			if (!(iflags & ACE_INHERIT_ONLY_ACE) &&
+			    (zfs_acl_mode_old || !nfsv4))
 				access_mask &= ~OGE_CLEAR;
 			owner_rights = B_TRUE;
 		} else if (discard) {
 			continue;
+		} else if (full) {
+			if (!zfs_acl_chmod_full_keeps(isdir, type, &iflags))
+				continue;
 		}
 		/*
 		 * ACEs used to represent the file mode may be divided
@@ -1594,7 +1870,8 @@ zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
 		 * ACEs, if they are inheritable.
 		 * Skip regular ACEs, which are replaced by the new mode.
 		 */
-		if (split && !(iflags & ACE_OWNER_RIGHTS) &&
+		if (split && !full &&
+		    !(iflags & (ACE_OWNER_RIGHTS|ACE_CREATOR)) &&
 		    (entry_type == ACE_OWNER ||
 		    entry_type == OWNING_GROUP ||
 		    entry_type == ACE_EVERYONE)) {
@@ -1686,7 +1963,8 @@ zfs_acl_chmod_setattr(znode_t *zp, zfs_acl_t **aclp, uint64_t mode)
 		(*aclp)->z_hints = zp->z_pflags & V4_ACL_WIDE_FLAGS;
 		zfs_acl_chmod(S_ISDIR(ZTOI(zp)->i_mode), mode, B_TRUE,
 		    (ZTOZSB(zp)->z_acl_mode == ZFS_ACL_GROUPMASK), discard,
-		    *aclp);
+		    (ZTOZSB(zp)->z_acl_mode == ZFS_ACL_FULL),
+		    (ZTOZSB(zp)->z_acl_type == ZFS_ACLTYPE_NFSV4), *aclp);
 	}
 	mutex_exit(&zp->z_lock);
 	mutex_exit(&zp->z_acl_lock);
@@ -1710,12 +1988,56 @@ zfs_ace_can_use(umode_t obj_mode, uint16_t acep_flags)
 	return (0);
 }
 
+/* Put one ACE at the end of an ACL being made by inheritance. */
+static void
+zfs_acl_inherit_add(zfs_acl_t *aclp, uint32_t mask, uint16_t type,
+    uint64_t who, uint16_t flags)
+{
+	zfs_acl_node_t *aclnode =
+	    zfs_acl_node_alloc(aclp->z_ops->ace_abstract_size());
+
+	zfs_set_ace(aclp, aclnode->z_acldata, mask, type, who, flags);
+	aclnode->z_size = aclp->z_ops->ace_size(aclnode->z_acldata);
+	aclnode->z_ace_count = 1;
+	list_insert_tail(&aclp->z_acl, aclnode);
+	aclp->z_acl_count++;
+	aclp->z_acl_bytes += aclnode->z_size;
+}
+
+/*
+ * CREATOR_OWNER@ and CREATOR_GROUP@, draft-ietf-nfsv4-acls-update-06 8.4.3
+ * (L8008-8053) and 8.4.1 (L7795-7803).  The object made gets the ACE with
+ * the creator, or the group the object is made with, in place of the who:
+ * an ACE for a named user or group, which a chown leaves alone.  Where the
+ * ACE goes on down, a directory also gets the ACE as it is, inherit-only,
+ * to hand on.  The two are separate ACEs, as Windows makes them.  The draft
+ * also says the original ACE alone is inherited (L7621); that would leave
+ * the creator no ACE.
+ */
+static void
+zfs_acl_inherit_creator(zfs_acl_t *aclp, boolean_t isdir, uint32_t mask,
+    uint16_t type, uint16_t iflags, uint64_t fuid, uint64_t fgid)
+{
+	boolean_t owner = (iflags & ACE_TYPE_FLAGS) == ACE_OWNER;
+	uint16_t flags = (iflags & ~(ALL_INHERIT|ACE_TYPE_FLAGS|ACE_CREATOR)) |
+	    ACE_INHERITED_ACE;
+
+	if (!isdir || (iflags & ACE_DIRECTORY_INHERIT_ACE))
+		zfs_acl_inherit_add(aclp, mask, type, owner ? fuid : fgid,
+		    flags | (owner ? 0 : ACE_IDENTIFIER_GROUP));
+	if (isdir && !(iflags & ACE_NO_PROPAGATE_INHERIT_ACE)) {
+		zfs_acl_inherit_add(aclp, mask, type, -1,
+		    iflags | ACE_INHERIT_ONLY_ACE | ACE_INHERITED_ACE);
+		aclp->z_hints |= ZFS_INHERIT_ACE;
+	}
+}
+
 /*
  * inherit inheritable ACEs from parent
  */
 static zfs_acl_t *
 zfs_acl_inherit(zfsvfs_t *zfsvfs, umode_t va_mode, zfs_acl_t *paclp,
-    uint64_t mode, boolean_t *need_chmod)
+    uint64_t mode, uint64_t fuid, uint64_t fgid, boolean_t *need_chmod)
 {
 	void		*pacep = NULL;
 	void		*acep;
@@ -1781,6 +2103,12 @@ zfs_acl_inherit(zfsvfs_t *zfsvfs, umode_t va_mode, zfs_acl_t *paclp,
 		 */
 		if (aclinherit == ZFS_ACL_RESTRICTED && type == ALLOW) {
 			access_mask &= ~RESTRICTED_CLEAR;
+		}
+
+		if (iflags & ACE_CREATOR) {
+			zfs_acl_inherit_creator(aclp, isdir, access_mask, type,
+			    iflags, fuid, fgid);
+			continue;
 		}
 
 		ace_size = aclp->z_ops->ace_size(pacep);
@@ -1953,12 +2281,22 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 			VERIFY0(zfs_acl_node_read(dzp, B_TRUE,
 			    &paclp, B_FALSE));
 			acl_ids->z_aclp = zfs_acl_inherit(zfsvfs,
-			    vap->va_mode, paclp, acl_ids->z_mode, &need_chmod);
+			    vap->va_mode, paclp, acl_ids->z_mode,
+			    acl_ids->z_fuid, acl_ids->z_fgid, &need_chmod);
 			inherited = B_TRUE;
+			/* As below: nothing came down to this object. */
+			if (acl_ids->z_aclp->z_acl_count == 0)
+				acl_ids->z_aclp->z_hints |= ZFS_ACL_DEFAULTED;
 		} else {
 			acl_ids->z_aclp =
 			    zfs_acl_alloc(zfs_acl_version_zp(dzp));
-			acl_ids->z_aclp->z_hints |= ZFS_ACL_TRIVIAL;
+			/*
+			 * Nothing to inherit: the ACL is made up, and
+			 * draft-ietf-nfsv4-acls-update-06 10.10 (L9434-9439)
+			 * has ACL4_DEFAULTED set on it.
+			 */
+			acl_ids->z_aclp->z_hints |= ZFS_ACL_TRIVIAL |
+			    ZFS_ACL_DEFAULTED;
 		}
 		mutex_exit(&dzp->z_lock);
 		mutex_exit(&dzp->z_acl_lock);
@@ -1973,12 +2311,14 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 			    zfsvfs->z_acl_inherit != ZFS_ACL_PASSTHROUGH_X)
 				trim = B_TRUE;
 			zfs_acl_chmod(S_ISDIR(vap->va_mode), acl_ids->z_mode,
-			    B_FALSE, trim, B_FALSE, acl_ids->z_aclp);
+			    B_FALSE, trim, B_FALSE, B_FALSE,
+			    (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4),
+			    acl_ids->z_aclp);
 		}
 	}
 
 	if (inherited || vsecp) {
-		acl_ids->z_mode = zfs_mode_compute(acl_ids->z_mode,
+		acl_ids->z_mode = zfs_mode_compute_fs(zfsvfs, acl_ids->z_mode,
 		    acl_ids->z_aclp, &acl_ids->z_aclp->z_hints,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
 		if (ace_trivial_common(acl_ids->z_aclp, 0, zfs_ace_walk) == 0)
@@ -2156,10 +2496,13 @@ zfs_vsec_2_aclp(zfsvfs_t *zfsvfs, umode_t obj_mode,
 	/*
 	 * A kernel without the feature reads OWNER_RIGHTS@ as OWNER@ and
 	 * loses what it cancels, so it may only be written under the feature.
+	 * CREATOR_OWNER@ and CREATOR_GROUP@ go with it.  The mask bits of
+	 * draft-ietf-nfsv4-acls-update-06 8.3.1 do not: such a kernel only
+	 * fails to act on them, and the ACEs made from a mode have them.
 	 */
 	while ((acep = zfs_acl_next_ace(aclp, acep, &who, &access_mask,
 	    &iflags, &type))) {
-		if (!(iflags & ACE_OWNER_RIGHTS))
+		if (!(iflags & (ACE_OWNER_RIGHTS|ACE_CREATOR)))
 			continue;
 		if (!spa_feature_is_enabled(dmu_objset_spa(zfsvfs->z_os),
 		    SPA_FEATURE_ACL_OWNER_RIGHTS)) {
@@ -2912,6 +3255,58 @@ zfs_zaccess_unix(void *zp, int mode, cred_t *cr)
 static const boolean_t zfs_write_implies_delete_child = B_TRUE;
 
 /*
+ * draft-ietf-nfsv4-acls-update-06 8.3.20 (L7329-7409).  The directory is
+ * checked for ACE_DELETE_CHILD as for any change to it, and with the sticky
+ * bit the requester must also own the directory or the target.  The target's
+ * ACE_DELETE is checked as well, and both must pass.  Where the target's ACL
+ * neither allows nor denies ACE_DELETE the server chooses (L7380-7385): it
+ * passes here, so that an ACL that never mentions it changes nothing, and
+ * ACL_Choice reports ACE4_DELETE in acmi_defall.
+ *
+ * On Linux the VFS has asked the directory for MAY_WRITE and MAY_EXEC and
+ * done the sticky check before this (may_delete()); zpl_permission() takes
+ * any of ACE_ADD_FILE, ACE_ADD_SUBDIRECTORY and ACE_DELETE_CHILD for that
+ * MAY_WRITE.  The directory check here is what narrows it to
+ * ACE_DELETE_CHILD.
+ */
+static int
+zfs_zaccess_delete_draft(znode_t *dzp, znode_t *zp, cred_t *cr,
+    zidmap_t *idmap)
+{
+	uint32_t wanted_dirperms = ACE_DELETE_CHILD;
+	uint32_t dzp_working_mode = 0;
+	uint32_t zp_working_mode = 0;
+	boolean_t dzpcheck_privs, zpcheck_privs;
+	int dzp_error, zp_error;
+
+	zp_error = zfs_zaccess_common(zp, ACE_DELETE, &zp_working_mode,
+	    &zpcheck_privs, B_FALSE, cr, idmap);
+	/* EACCES is a DENY; -1 and EPERM are an ACE_DELETE nobody gave. */
+	if (zp_error == EACCES) {
+		if (!zpcheck_privs || secpolicy_vnode_remove(cr) != 0)
+			return (SET_ERROR(EACCES));
+	}
+
+	if (zfs_write_implies_delete_child)
+		wanted_dirperms |= ACE_WRITE_DATA;
+	dzp_error = zfs_zaccess_common(dzp, wanted_dirperms,
+	    &dzp_working_mode, &dzpcheck_privs, B_FALSE, cr, idmap);
+	if (dzp_error != EACCES && dzp_working_mode != wanted_dirperms)
+		dzp_error = 0;
+	if (dzp_error != 0 && dzpcheck_privs) {
+		uid_t owner = zfs_fuid_map_id(ZTOZSB(dzp),
+		    KUID_TO_SUID(ZTOI(dzp)->i_uid), cr, ZFS_OWNER);
+
+		dzp_error = secpolicy_vnode_access2(cr, ZTOI(dzp),
+		    owner, S_IXUSR, S_IWUSR|S_IXUSR);
+	}
+	if (dzp_error != 0)
+		return (SET_ERROR(EACCES));
+
+	return (zfs_sticky_remove_access(dzp, zp, cr));
+}
+
+/*
  * Determine whether delete access should be granted.
  *
  * The following chart outlines how we handle delete permissions which is
@@ -2993,6 +3388,9 @@ zfs_zaccess_delete(znode_t *dzp, znode_t *zp, cred_t *cr, zidmap_t *idmap)
 
 	if (zp->z_pflags & (ZFS_IMMUTABLE | ZFS_NOUNLINK))
 		return (SET_ERROR(EPERM));
+
+	if (!zfs_acl_delete_old)
+		return (zfs_zaccess_delete_draft(dzp, zp, cr, idmap));
 
 	/*
 	 * Case 1:
@@ -3153,3 +3551,15 @@ zfs_zaccess_rename(znode_t *sdzp, znode_t *szp, znode_t *tdzp,
 
 	return (error);
 }
+
+ZFS_MODULE_PARAM(zfs, zfs_, acl_delete_old, INT, ZMOD_RW,
+	"Let either the directory or the target allow a delete (RFC 8881)");
+
+ZFS_MODULE_PARAM(zfs, zfs_, acl_trivial_old, INT, ZMOD_RW,
+	"Leave read_ext_attrs out of the ACEs made from a mode");
+
+ZFS_MODULE_PARAM(zfs, zfs_, acl_mode_old, INT, ZMOD_RW,
+	"Compute the mode from the ACL as ZFS always has");
+
+ZFS_MODULE_PARAM(zfs, zfs_, acl_ext_attrs_old, INT, ZMOD_RW,
+	"Do not check read_ext_attrs and write_ext_attrs for user xattrs");

@@ -161,6 +161,9 @@ acltype_changed_cb(void *arg, uint64_t newval)
 #ifdef HAVE_IOPS_NFS4_ACL
 	zfsvfs->z_sb->s_iflags &= ~SB_I_NFS4ACL;
 #endif
+#ifdef HAVE_NFS4_ACL_CHOICE
+	zfsvfs->z_sb->s_iflags &= ~(SB_I_NFS41ACL | SB_I_NFS4ACL_IDONLY);
+#endif
 #ifdef HAVE_NFS4_ACL_XDACL
 	zfsvfs->z_sb->s_iflags &= ~SB_I_NFS4XDACL;
 #endif
@@ -170,6 +173,14 @@ acltype_changed_cb(void *arg, uint64_t newval)
 		zfsvfs->z_sb->s_flags &= ~SB_POSIXACL;
 #ifdef HAVE_IOPS_NFS4_ACL
 		zfsvfs->z_sb->s_iflags |= SB_I_NFS4ACL;
+#endif
+#ifdef HAVE_NFS4_ACL_CHOICE
+		/*
+		 * The dacl and sacl are the ALLOW and DENY and the AUDIT and
+		 * ALARM ACEs of the one ACL (zpl_xattr.c).  An ACE names an
+		 * id, so a principal with none cannot be stored.
+		 */
+		zfsvfs->z_sb->s_iflags |= SB_I_NFS41ACL | SB_I_NFS4ACL_IDONLY;
 #endif
 #ifdef HAVE_NFS4_ACL_XDACL
 		/* Where the pool can hold the entries the type is for. */

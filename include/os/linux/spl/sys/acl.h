@@ -62,6 +62,12 @@ typedef struct ace_object {
 #define	ACE_WRITE_ACL					0x00040000
 #define	ACE_WRITE_OWNER					0x00080000
 #define	ACE_SYNCHRONIZE					0x00100000
+/* draft-ietf-nfsv4-acls-update-06 8.3.1 (L4722-4723, L4730-4732) */
+#define	ACE_WRITE_RETENTION				0x00000200
+#define	ACE_WRITE_RETENTION_HOLD			0x00000400
+#define	ACE_READ_EXT_ATTRS				0x00200000
+#define	ACE_WRITE_EXT_ATTRS				0x00400000
+#define	ACE_SACL_ACCESS					0x00800000
 
 #define	ACE_FILE_INHERIT_ACE				0x0001
 #define	ACE_DIRECTORY_INHERIT_ACE			0x0002
@@ -81,6 +87,13 @@ typedef struct ace_object {
  * of this bit.  The value is tentative; nothing has allocated it yet.
  */
 #define	ACE_OWNER_RIGHTS				0x8000
+/*
+ * CREATOR_OWNER@ with ACE_OWNER and CREATOR_GROUP@ with ACE_GROUP and
+ * ACE_IDENTIFIER_GROUP, draft-ietf-nfsv4-acls-update-06 8.4.3.  Only ever
+ * in an inherit-only ACE, so a kernel that knows nothing of the bit hands
+ * it down as OWNER@ or GROUP@ and does not match it.  Tentative too.
+ */
+#define	ACE_CREATOR					0x0100
 
 #define	ACE_ACCESS_ALLOWED_ACE_TYPE			0x0000
 #define	ACE_ACCESS_DENIED_ACE_TYPE			0x0001
@@ -114,7 +127,8 @@ typedef struct ace_object {
 	ACE_ADD_FILE|ACE_APPEND_DATA|ACE_ADD_SUBDIRECTORY|ACE_READ_NAMED_ATTRS|\
 	ACE_WRITE_NAMED_ATTRS|ACE_EXECUTE|ACE_DELETE_CHILD|ACE_READ_ATTRIBUTES|\
 	ACE_WRITE_ATTRIBUTES|ACE_DELETE|ACE_READ_ACL|ACE_WRITE_ACL| \
-	ACE_WRITE_OWNER|ACE_SYNCHRONIZE)
+	ACE_WRITE_OWNER|ACE_SYNCHRONIZE|ACE_READ_EXT_ATTRS| \
+	ACE_WRITE_EXT_ATTRS|ACE_SACL_ACCESS)
 
 #define	VSA_ACE						0x0010
 #define	VSA_ACECNT					0x0020
