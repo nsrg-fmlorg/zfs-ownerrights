@@ -281,8 +281,10 @@ zfs inherit aclmode tank/d
 # 8.4.1, R10: a user name with IDENTIFIER_GROUP, where idmapd answers.
 if [ -n "${D6_IDNAME:-}" ] && command -v rpc.idmapd >/dev/null; then
 	echo N > $NP/nfs4_disable_idmapping
-	rpc.idmapd -c /etc/idmapd.conf || rpc.idmapd
-	sleep 2
+	# In the foreground, so that why it stops shows.
+	rpc.idmapd -f -vvv -S > $B/idmapd.log 2>&1 &
+	sleep 3
+	sed 's/^/  idmapd.log: /' $B/idmapd.log | head -20
 	# What nfsd looked up before idmapd ran is cached.
 	for c in nametoid idtoname; do
 		date +%s > /proc/net/rpc/nfs4.$c/flush

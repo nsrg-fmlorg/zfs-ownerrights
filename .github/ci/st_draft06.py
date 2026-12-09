@@ -207,6 +207,7 @@ def testTooBig(t, env):
     print("D6ER1 status %s" % res.status)
     _status(t, res, [ACLST_TOOBIG] if CHOICE else [NFS4ERR_FBIG], "1025 ACEs")
     res = _set(sess, fh, {FATTR4_ACL: acl[:1024]})
+    print("D6ER1 1024: %s" % res.status)
     _status(t, res, [NFS4_OK], "1024 ACEs")
 
 
