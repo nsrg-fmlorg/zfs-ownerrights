@@ -83,7 +83,7 @@ log_must test "$(xdacl)" = $protected
 # An entry added in front leaves it behind one entry, as it was.
 log_must nfs4_setfacl -a A::$uid:r $f
 log_must test "$(xdacl)" = \
-    0000000000000004$(ace 0 0 0x1 $uid)$rights$owner$every
+    0000000200000004$(ace 0 0 0x1 $uid)$rights$owner$every
 
 # Everything else replaced, it is still there.
 log_must nfs4_setfacl -s A::EVERYONE@:r $f
