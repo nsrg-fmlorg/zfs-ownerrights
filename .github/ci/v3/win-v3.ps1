@@ -17,10 +17,13 @@ Install-WindowsFeature NFS-Client 2>&1 | Out-String
 Get-WindowsFeature NFS-Client | Out-String
 
 # Identity mapping by file (Client for NFS reads these when there is no AD).
+# With proj only in the group file m2 got none of proj's rights on the
+# server (run 48609070415), so the members have proj as their primary
+# group here.
 $etc = "$env:windir\System32\drivers\etc"
 Set-Content "$etc\passwd" -Encoding ascii -Value @(
-    "m1:x:2001:2000:m1:/home/m1:",
-    "m2:x:2002:2000:m2:/home/m2:",
+    "m1:x:2001:3000:m1:/home/m1:",
+    "m2:x:2002:3000:m2:/home/m2:",
     "out:x:2003:2000:out:/home/out:")
 Set-Content "$etc\group" -Encoding ascii -Value @(
     "orusers:x:2000:m1,m2,out",
@@ -111,7 +114,7 @@ foreach ($a in 'v3or-win', 'v3st-win') {
     "--- reading and writing"
     RunAs m1 "echo a>$d\rw"
     foreach ($u in 'm1', 'm2', 'out') {
-        RunAs $u "type $d\rw"
+        RunAs $u "powershell -NoProfile -Command `"[IO.File]::ReadAllText('$d\rw')`""
         RunAs $u "echo $u>>$d\rw"
     }
     "--- creating"
