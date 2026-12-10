@@ -118,10 +118,20 @@
  * DELETE on a file cannot keep it from being deleted.  See
  * zfs_zaccess_delete().
  *
- * zfs_acl_mode_old: 1 computes the mode from the ACL as before, not by the
- * procedure of the draft's 10.5, and has a chmod take the rwx bits from
- * OWNER_RIGHTS@ as before, not leave it as the draft's 10.7.1 does (L9091).
- * See zfs_mode_compute() and zfs_acl_chmod().
+ * zfs_acl_mode_old: how the rwx bits of the mode follow from the ACL.
+ *   0  By the procedure of the draft's 10.5, where an ACL is set (10.8): a
+ *      SETATTR of the ACL, setfacl, an ACL given at create or inherited.
+ *      Where the mode is set and the ACL made from it (a chmod, a create
+ *      that has ZFS make the ACL from the mode, 10.7) or the ACL is left
+ *      alone (a chown), the rwx bits are those asked or kept.  10.5 run
+ *      over the ACL a chmod makes does not give the mode back (chmod 070
+ *      reads back 000), against RFC 8881 6.4.1.1, so this is the default.
+ *   1  As before: zfs_mode_compute()'s own way everywhere, and a chmod
+ *      takes the rwx bits from OWNER_RIGHTS@ (they would count as OWNER@).
+ *   2  By 10.5 everywhere, a chmod and a chown too, for whoever wants the
+ *      draft's procedure as written.  A chmod does not always read back.
+ * With 0 and 2 a chmod leaves OWNER_RIGHTS@ as 10.7.1 does (L9091).
+ * See zfs_mode_compute(), zfs_aclset_chmod() and zfs_acl_chmod().
  *
  * zfs_acl_trivial_old is in acl_common.c.
  */
@@ -1180,7 +1190,7 @@ zfs_mode_compute(uint64_t fmode, zfs_acl_t *aclp,
 	else
 		*pflags |= ZFS_NO_EXECS_DENIED;
 
-	if (!zfs_acl_mode_old)
+	if (zfs_acl_mode_old != 1)
 		mode = (mode & ~(mode_t)0777) | zfs_mode_compute_draft(aclp);
 	return (mode);
 }
@@ -1288,9 +1298,20 @@ zfs_acl_chown_setattr(znode_t *zp)
 	}
 	ASSERT(MUTEX_HELD(&zp->z_acl_lock));
 
-	if ((error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE)) == 0)
+	/*
+	 * A chown changes nothing that 10.5 looks at, so with
+	 * zfs_acl_mode_old 0 the rwx bits stay: computed again they would
+	 * undo a chmod (see zfs_aclset_chmod()).
+	 */
+	if ((error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE)) == 0) {
+		uint64_t asked = zp->z_mode;
+
 		zp->z_mode = zfs_mode_compute(zp->z_mode, aclp,
 		    &zp->z_pflags, zp->z_uid, zp->z_gid);
+		if (zfs_acl_mode_old == 0)
+			zp->z_mode = (zp->z_mode & ~(uint64_t)0777) |
+			    (asked & 0777);
+	}
 	return (error);
 }
 
@@ -1315,13 +1336,13 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
  * The same for a chmod, where the mode is what was asked: the draft's
  * 10.5 is how a mode follows from an ACL that is set (10.8), and a chmod
  * sets the mode and makes the ACL from it (10.7), so the rwx bits in
- * zp->z_mode stay.  With zfs_acl_mode_old they are computed as before.
+ * zp->z_mode stay.  With zfs_acl_mode_old 1 or 2 they are computed.
  */
 int
 zfs_aclset_chmod(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 {
 
-	return (zfs_aclset_mode(zp, aclp, cr, tx, !zfs_acl_mode_old));
+	return (zfs_aclset_mode(zp, aclp, cr, tx, zfs_acl_mode_old == 0));
 }
 
 static int
@@ -1551,13 +1572,14 @@ zfs_acl_chmod(vtype_t vtype, uint64_t mode, boolean_t split, boolean_t trim,
 		 */
 		if (iflags & ACE_OWNER_RIGHTS) {
 			/*
-			 * With zfs_acl_mode_old the mode is computed with it
-			 * as OWNER@, and it gives up the bits of the mode so
-			 * that the mode computed is the one set.  The draft's
-			 * 10.5 does not count it, so it is left as 10.7.1
-			 * has it.
+			 * With zfs_acl_mode_old 1 the mode is computed with
+			 * it as OWNER@, and it gives up the bits of the mode
+			 * so that the mode computed is the one set.  The
+			 * draft's 10.5 does not count it, so with 0 and 2 it
+			 * is left as 10.7.1 has it.
 			 */
-			if (!(iflags & ACE_INHERIT_ONLY_ACE) && zfs_acl_mode_old)
+			if (!(iflags & ACE_INHERIT_ONLY_ACE) &&
+			    zfs_acl_mode_old == 1)
 				access_mask &= ~OGE_CLEAR;
 			owner_rights = B_TRUE;
 		} else if (full) {
@@ -2038,7 +2060,7 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 		    acl_ids->z_aclp, &acl_ids->z_aclp->z_hints,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
 		/* The ACL was made from the mode: see zfs_aclset_chmod(). */
-		if (!vsecp && need_chmod && !zfs_acl_mode_old)
+		if (!vsecp && need_chmod && zfs_acl_mode_old == 0)
 			acl_ids->z_mode = (acl_ids->z_mode & ~(uint64_t)0777) |
 			    (asked & 0777);
 		if (ace_trivial_common(acl_ids->z_aclp, 0, zfs_ace_walk) == 0)
@@ -3147,6 +3169,6 @@ zfs_zaccess_rename(znode_t *sdzp, znode_t *szp, znode_t *tdzp,
 ZFS_MODULE_PARAM(zfs, zfs_, acl_delete_old, INT, ZMOD_RW,
 	"Decide deletion by RFC 8881 6.2.1.3.2, not draft-ietf-nfsv4-acls-update-06 8.3.20");
 ZFS_MODULE_PARAM(zfs, zfs_, acl_mode_old, INT, ZMOD_RW,
-	"Compute the mode from the ACL as before draft-ietf-nfsv4-acls-update-06 10.5");
+	"0: draft-ietf-nfsv4-acls-update-06 10.5 where an ACL is set, 1: as before, 2: 10.5 everywhere");
 ZFS_MODULE_PARAM(zfs, zfs_, acl_trivial_old, INT, ZMOD_RW,
 	"Leave READ_EXT_ATTRS out of the ACEs made from the mode");

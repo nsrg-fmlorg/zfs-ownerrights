@@ -767,6 +767,14 @@ zfs_mknode_impl(znode_t *dzp, vattr_t *vap, dmu_tx_t *tx, cred_t *cr,
 		    acl_ids->z_aclp->z_acl_bytes);
 		mode = zfs_mode_compute(mode, acl_ids->z_aclp, &pflags,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
+		/*
+		 * zfs_acl_ids_create() has the rwx bits by zfs_acl_mode_old
+		 * already; computed again here, those it kept from the mode
+		 * asked would be lost.
+		 */
+		if (zfs_acl_mode_old == 0)
+			mode = (mode & ~(uint64_t)0777) |
+			    (acl_ids->z_mode & 0777);
 	}
 
 	VERIFY0(sa_replace_all_by_template(sa_hdl, sa_attrs, cnt, tx));
