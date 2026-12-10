@@ -22,7 +22,11 @@ EXPECT=1; DACL=0; FS=zfs
 XPY=$Z/.github/ci/xdacl.py
 uname -r
 if [ $MODE = nfs ]; then
-	PATH=$Z:$Z/.nfsutils/usr/sbin:$PATH
+	# exportfs and rpc.mountd from the nfs-utils that knows extwho=; the
+	# rest, rpc.nfsd among them, as distributed (master's leaves 4.0 off).
+	mkdir -p /run/nubin
+	for t in exportfs rpc.mountd; do ln -sf $Z/.nfsutils/usr/sbin/$t /run/nubin/$t; done
+	PATH=$Z:/run/nubin:$PATH
 	insmod $Z/module/spl.ko || { echo "FAIL: spl"; exit 1; }
 	insmod $Z/module/zfs.ko || { echo "FAIL: zfs"; exit 1; }
 	mkdir -p $B
@@ -111,7 +115,14 @@ mkdir $B/lo $B/up $B/m4.0 $B/m4.1 $B/m4.2
 # is /lo under it.
 nfsd_up $B $S 1
 EX=tank/s
+( sleep 1500; echo "WATCHDOG: 25 minutes"; for p in /proc/[0-9]*; do
+	st=$(awk '/^State:/ {print $2}' $p/status 2>/dev/null)
+	[ "$st" = D ] || [ "$(cat $p/comm 2>/dev/null)" = nfs4_getfacl ] || continue
+	echo "WATCHDOG: $(cat $p/comm) $st $(tr '\0' ' ' < $p/cmdline)"; sed 's/^/WATCHDOG:   /' $p/stack 2>/dev/null
+done; dmesg | tail -40 | sed 's/^/WATCHDOG: dmesg /' ) &
+WD=$!
 nfs_suite
+kill $WD 2>/dev/null
 LABEL="zfs nfs log"
 dmesg | grep 'an ACL was set through' | sed 's/^/  /'
 echo "fails=$fails"
