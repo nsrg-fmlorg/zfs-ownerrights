@@ -2139,17 +2139,20 @@ zpl_get_nfs4_acl_choice(struct dentry *dentry, struct nfs4_acl_choice *c)
 	 * ACE_READ_ACL and ACE_WRITE_ACL without an ACE, which OWNER_RIGHTS@
 	 * takes away (zfs_zaccess_idmap()); ACE_READ_ATTRIBUTES,
 	 * ACE_WRITE_ATTRIBUTES and ACE_WRITE_OWNER as well, which it does
-	 * not, so they are not in defown.  Everyone can read the attributes
-	 * of a file the kernel lets them look up, SYNCHRONIZE is checked
-	 * nowhere, and zfs_zaccess_delete() lets an ACE_DELETE no ACE
-	 * mentions pass.
+	 * not, so they are not in defown.  defall is what someone no ACE
+	 * names is let do, as measured over NFS (st_draft06.py D6DA):
+	 * GETATTR asks the file system nothing, so the attributes are read;
+	 * zfs_zaccess_delete() lets an ACE_DELETE no ACE mentions pass.
+	 * READ_ACL and WRITE_ATTRIBUTES are refused.  SYNCHRONIZE, which NFS
+	 * cannot show, is not given: zfs_zaccess() asks
+	 * secpolicy_vnode_chown() for it when no ACE allows it.
 	 */
 	c->dir.valid = c->ofo.valid = valid;
 	c->dir.separate = c->ofo.separate = valid;
 	c->dir.needed = c->ofo.needed =
 	    ACE_READ_DATA | ACE_WRITE_DATA | ACE_EXECUTE;
 	c->defown = ACE_READ_ACL | ACE_WRITE_ACL;
-	c->defall = ACE_READ_ATTRIBUTES | ACE_SYNCHRONIZE |
+	c->defall = ACE_READ_ATTRIBUTES |
 	    (zfs_acl_delete_old ? 0 : ACE_DELETE);
 
 	/* 12.2: AUDIT and ALARM are kept, and nothing audits */
