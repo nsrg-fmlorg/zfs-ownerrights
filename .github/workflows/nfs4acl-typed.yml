@@ -7,9 +7,9 @@ concurrency:
 jobs:
   xdacl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
-      LINUX_REF: acl-ownerrights-73e
+      LINUX_REF: acl-ownerrights-73-exid1
     steps:
       - uses: actions/checkout@v4
       - name: Packages
@@ -42,6 +42,7 @@ jobs:
             --with-linux=$HOME/linux --with-linux-obj=$HOME/linux > configure.log
           grep -E 'NFS4_ACL|OWNER_RIGHTS' zfs_config.h || true
           grep -q 'define HAVE_NFS4_ACL_XDACL 1' zfs_config.h
+          grep -q 'define HAVE_NFS4_ACL_XACL 1' zfs_config.h
           grep -q 'define HAVE_NFS4_ACL_CHOICE 1' zfs_config.h
           grep -q 'define HAVE_NFS4_ACL_WHO_CREATOR 1' zfs_config.h
           make -k -s -j$(nproc) 2>&1 | tee build.log
@@ -57,7 +58,7 @@ jobs:
             done)
           .xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
           git clone -q --depth 1 git://linux-nfs.org/~bfields/pynfs.git .pynfs
-          sh .github/ci/xdacl-prep.sh
+          sh .github/ci/exid-prep.sh
           sh .github/ci/draft06-prep.sh
           (cd .pynfs && ./setup.py build) | tail -3
       - name: Checks from before the change
@@ -78,12 +79,25 @@ jobs:
             tee $RUNNER_TEMP/out/ownerrights-nfs.log
           grep -q 'PASS:' $RUNNER_TEMP/out/ownerrights-nfs.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/ownerrights-nfs.log
-      - name: The two ports
+      - name: nfs-utils that knows extwho=
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends libevent-dev libsqlite3-dev libdevmapper-dev \
+            libkeyutils-dev libmount-dev libxml2-dev libnl-3-dev libnl-genl-3-dev libreadline-dev libcap-dev
+          git clone -q -b extwho-exid1 https://github.com/zakinko/nfs-utils .nfsutils-src
+          cd .nfsutils-src
+          git log -1 --format='%H %s'
+          ./autogen.sh >/dev/null 2>&1
+          ./configure -q --disable-gss --disable-nfsdcld --disable-nfsdcltrack --disable-nfsrahead \
+            --disable-junction --without-tcp-wrappers --with-systemd=no >/dev/null
+          make -s -j$(nproc) >/dev/null
+          make -s install DESTDIR=$GITHUB_WORKSPACE/.nfsutils >/dev/null
+          ls $GITHUB_WORKSPACE/.nfsutils/usr/sbin | tr '\n' ' '
+      - name: The old and new views, by the EXCHANGE_ID flag
         if: always()
         run: |
           cd $HOME/linux
           vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/xdacl-zfs.sh nfs /run/zx $GITHUB_WORKSPACE" 2>&1 |
+            --exec "sh $GITHUB_WORKSPACE/.github/ci/exid-zfs.sh nfs /run/zx $GITHUB_WORKSPACE" 2>&1 |
             tee $RUNNER_TEMP/out/xdacl-nfs.log
           grep -q 'PASS:' $RUNNER_TEMP/out/xdacl-nfs.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/xdacl-nfs.log

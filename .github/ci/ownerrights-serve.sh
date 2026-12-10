@@ -11,7 +11,7 @@ Z=$2
 FLAGS=$3
 cd $Z
 . .github/ci/ownerrights-lib.sh
-. .github/ci/xdacl-lib.sh
+. .github/ci/exid-lib.sh
 uname -r
 PATH=$Z:$PATH
 insmod $Z/module/spl.ko || { echo "FAIL: spl"; exit 1; }
@@ -44,7 +44,7 @@ for d in or stock; do
 	$XS -s "$aces" $T/s/$d; echo "nfs4_setfacl --xdacl $d rc=$?"
 	full $T/s/$d | sed 's/^/    /'
 done
-echo "xdacl=$(cat /sys/module/nfsd/parameters/xdacl) legacy_extended=$(cat /proc/sys/fs/nfs4_acl_legacy_extended)"
+echo "exchid_extwho=$(cat /sys/module/nfsd/parameters/exchid_extwho) legacy_extended=$(cat /proc/sys/fs/nfs4_acl_legacy_extended)"
 
 NFSCLIENT='*'
 nfsd_up $T $T/s 1

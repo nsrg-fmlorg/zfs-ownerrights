@@ -1,26 +1,28 @@
 #!/bin/sh
-# The two ports of an NFSv4 ACL on ZFS with acltype=nfsv4.
+# The old and new views of an NFSv4 ACL on ZFS with acltype=nfsv4.
 #
-#   xdacl-zfs.sh local DIR      on the machine itself, a kernel without the
-#                               ACL operations: the names are ZFS's handlers
-#   xdacl-zfs.sh nfs DIR BUILD  inside the VM, a kernel with them: load the
-#                               module from BUILD, then nfsd as well
+#   exid-zfs.sh local DIR      on the machine itself, a kernel without the
+#                              ACL operations: the names are ZFS's handlers
+#   exid-zfs.sh nfs DIR BUILD  inside the VM, a kernel with them: load the
+#                              module from BUILD, then nfsd, and over NFS
+#                              the EXCHANGE_ID flag decides the view
 #
-# The nfs4-acl-tools with --xdacl and pynfs are under the build directory.
+# The nfs4-acl-tools with --xdacl, pynfs and the nfs-utils that knows
+# extwho= are under the build directory.
 set -u
 MODE=$1
 B=$2
 Z=${3:-$PWD}
 cd $Z
 . .github/ci/ownerrights-lib.sh
-. .github/ci/xdacl-lib.sh
+. .github/ci/exid-lib.sh
 EXPECT=1; DACL=0; FS=zfs
 # With the NFSv4 ACL operations ZFS has the dacl and the sacl too.
 [ $MODE = nfs ] && DACL=1
 XPY=$Z/.github/ci/xdacl.py
 uname -r
 if [ $MODE = nfs ]; then
-	PATH=$Z:$PATH
+	PATH=$Z:$Z/.nfsutils/usr/sbin:$PATH
 	insmod $Z/module/spl.ko || { echo "FAIL: spl"; exit 1; }
 	insmod $Z/module/zfs.ko || { echo "FAIL: zfs"; exit 1; }
 	mkdir -p $B
@@ -100,7 +102,7 @@ if [ $MODE = local ]; then
 	echo 0 > $SW
 	zpool destroy tank
 	echo "fails=$fails"
-	echo "PASS: the xdacl tables were printed"
+	echo "PASS: the exid tables were printed"
 	exit 0
 fi
 
@@ -113,4 +115,4 @@ nfs_suite
 LABEL="zfs nfs log"
 dmesg | grep 'an ACL was set through' | sed 's/^/  /'
 echo "fails=$fails"
-echo "PASS: the xdacl tables were printed"
+echo "PASS: the exid tables were printed"

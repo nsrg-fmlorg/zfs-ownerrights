@@ -270,13 +270,14 @@ echo 10 > /proc/fs/nfsd/nfsv4gracetime
 NP=/sys/module/nfsd/parameters
 LABEL="10.10 exclusive"
 want "excl_create_acl is off by default" "$(cat $NP/excl_create_acl)" N
-server() { # acl_choice xdacl excl_create_acl
+server() { # acl_choice the-flag excl_create_acl
 	rpc.nfsd 0
-	echo $1 > $NP/acl_choice; echo $2 > $NP/xdacl
+	echo $1 > $NP/acl_choice
+	[ $2 = Y ] && echo 0x800 > $NP/exchid_extwho || echo 0 > $NP/exchid_extwho
 	echo $3 > $NP/excl_create_acl
 	rpc.nfsd 8
 	sleep 12
-	echo "== acl_choice=$1 xdacl=$2 excl_create_acl=$3"
+	echo "== acl_choice=$1 exchid_extwho=$(cat $NP/exchid_extwho) excl_create_acl=$3"
 }
 # pynfs <label> <codes> with D6_* in the environment
 pynfs() {
@@ -294,21 +295,21 @@ pynfs() {
 [ -d .pynfs/nfs4.1 ] || echo "FAIL: no pynfs"
 
 server Y Y Y
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=1 pynfs "all" \
+D6_FS=zfs D6_CHOICE=1 D6_EXTWHO=0x800 D6_EXCLACL=1 pynfs "all" \
     D6CH1 D6CH2 D6CH3 D6ER1 D6ER2 D6E1 D6D1 D6M1 D6F1 D6F2 D6W1 D6W2 D6W3 \
     D6W4 D6S1 D6X1 D6T1 D6A1 D6DA
 server N Y Y
-D6_FS=zfs D6_CHOICE=0 D6_XDACL=1 pynfs "no ACL_Choice" D6CH1 D6ER1 D6ER2 D6W2
+D6_FS=zfs D6_CHOICE=0 D6_EXTWHO=0x800 pynfs "no ACL_Choice" D6CH1 D6ER1 D6ER2 D6W2
 server Y Y N
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=0 pynfs "excl_create_acl=N" D6X1
+D6_FS=zfs D6_CHOICE=1 D6_EXTWHO=0x800 D6_EXCLACL=0 pynfs "excl_create_acl=N" D6X1
 param acl_delete_old 1
 server Y Y Y
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_DELOLD=1 pynfs "acl_delete_old=1" D6CH2 D6DA
+D6_FS=zfs D6_CHOICE=1 D6_EXTWHO=0x800 D6_DELOLD=1 pynfs "acl_delete_old=1" D6CH2 D6DA
 param acl_delete_old 0
 zfs set aclmode=full tank/d
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_SMBIT=10 pynfs "aclmode=full" D6CH2
+D6_FS=zfs D6_CHOICE=1 D6_EXTWHO=0x800 D6_SMBIT=10 pynfs "aclmode=full" D6CH2
 zfs set aclmode=passthrough tank/d
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_SMBIT=9 pynfs "aclmode=passthrough" D6CH2
+D6_FS=zfs D6_CHOICE=1 D6_EXTWHO=0x800 D6_SMBIT=9 pynfs "aclmode=passthrough" D6CH2
 zfs inherit aclmode tank/d
 
 # 8.4.1, R10: a user name with IDENTIFIER_GROUP, where idmapd answers.
@@ -333,8 +334,10 @@ else
 	echo "NOTE: 8.4.1 identifier group: no idmapd, not run"
 fi
 
-# The kernel's client reads ACL_Choice; the tools show it.
+# The kernel's client reads ACL_Choice; the tools show it.  It sets the
+# flag, so system.nfs4_xdacl is the dacl and shows CREATOR_OWNER@.
 LABEL="client"
+echo 0x800 > /sys/module/nfs/parameters/exchid_extwho
 server Y Y Y
 for v in 4.0 4.2; do
 	mkdir -p $B/m$v

@@ -31,7 +31,7 @@ if [ $MODE != local ]; then
 	mount -t tmpfs tmpfs $B
 fi
 # These tables are the ones from before system.nfs4_acl hid the entry: have
-# it carry the entry, as RFC 8881 would.  xdacl-zfs.sh has the default.
+# it carry the entry, as RFC 8881 would.  exid-zfs.sh has the default.
 for s in /proc/sys/fs/nfs4_acl_legacy_extended \
     /sys/module/zfs/parameters/zfs_nfs4acl_legacy_extended; do
 	[ ! -e $s ] || echo 1 > $s

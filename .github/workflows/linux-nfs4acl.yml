@@ -56,7 +56,7 @@ jobs:
       - name: The two names
         if: always()
         run: |
-          sudo env PATH="$PWD:$PATH" sh .github/ci/xdacl-zfs.sh local /var/tmp/zx 2>&1 |
+          sudo env PATH="$PWD:$PATH" sh .github/ci/exid-zfs.sh local /var/tmp/zx 2>&1 |
             tee $RUNNER_TEMP/out/xdacl-local.log
           grep -q 'PASS:' $RUNNER_TEMP/out/xdacl-local.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/xdacl-local.log
