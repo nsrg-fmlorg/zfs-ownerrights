@@ -67,7 +67,7 @@ jobs:
           git -C .cusrc log -1 --format='coreutils %H %s' | tee -a $RUNNER_TEMP/out/commits.txt
           (cd .cusrc && ./bootstrap --skip-po --gnulib-srcdir=$GITHUB_WORKSPACE/ext/gnulib > $RUNNER_TEMP/out/cu-bootstrap.log 2>&1) ||
             { tail -30 $RUNNER_TEMP/out/cu-bootstrap.log; exit 1; }
-          (cd .cusrc && ./configure -q --disable-nls > /dev/null && make -s -j$(nproc) src/cp src/ls > $RUNNER_TEMP/out/cu-build.log 2>&1) ||
+          (cd .cusrc && ./configure -q --disable-nls > /dev/null && make -s -j$(nproc) > $RUNNER_TEMP/out/cu-build.log 2>&1) ||
             { tail -30 $RUNNER_TEMP/out/cu-build.log; exit 1; }
           grep -c nfs4_xdacl .cusrc/lib/qcopy-acl.c .cusrc/lib/file-has-acl.c
           mkdir -p .cu && cp .cusrc/src/cp .cusrc/src/ls .cu/ && .cu/cp --version | head -1
