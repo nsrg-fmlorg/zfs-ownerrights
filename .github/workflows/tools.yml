@@ -54,7 +54,7 @@ jobs:
         run: |
           cmake -S ext/libarchive -B .la -G Ninja -DENABLE_TEST=ON -DENABLE_OPENSSL=OFF > /dev/null
           ninja -C .la libarchive_test > /dev/null
-          .la/libarchive/test/libarchive_test -r ext/libarchive/libarchive/test \
+          .la/bin/libarchive_test -r ext/libarchive/libarchive/test \
             test_acl_text_nfs4_extended_who test_acl_from_text test_acl_to_text test_acl_pax_nfs4 test_acl_nfs4 \
             2>&1 | tee $RUNNER_TEMP/out/libarchive-test.log | tail -8
           grep -q '^5 tests passed, no failures' $RUNNER_TEMP/out/libarchive-test.log
