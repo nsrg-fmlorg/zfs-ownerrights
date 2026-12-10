@@ -19,8 +19,9 @@ concurrency:
 jobs:
   tools:
     runs-on: ubuntu-24.04
-    # The first run: no measurement yet.  To be set to twice what it takes.
-    timeout-minutes: 120
+    # Twice what the run of 2026-12-10 took building Samba: the job 12
+    # minutes, Samba 5.
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - name: Packages
@@ -78,7 +79,7 @@ jobs:
           key: ${{ steps.src.outputs.skey }}
       - name: Samba of the branch, and its nfs4_acls unit test
         if: steps.samba.outputs.cache-hit != 'true'
-        timeout-minutes: 80
+        timeout-minutes: 10
         run: |
           cd ext/samba
           date
