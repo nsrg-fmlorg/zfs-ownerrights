@@ -104,9 +104,15 @@
  * unspecified ACE_DELETE pass, which comes to the same.
  *
  * zfs_acl_mode_old: 10.5 (L8741-8852) computes the mode from OWNER@,
- * GROUP@ and EVERYONE@ alone; this brings back zfs_mode_compute()'s own
- * way, and with it the rwx that a chmod takes from OWNER_RIGHTS@ (10.7.1
- * L9089-9091 has that ACE left unmodified).
+ * GROUP@ and EVERYONE@ alone.  It is how the mode follows from an ACL that
+ * is set (10.8): at 0, the default, it is used when an ACL is set or
+ * inherited, and a chmod, a chown or a create that makes the ACL from the
+ * mode (10.7) keeps the rwx asked for, so that the mode set is the mode
+ * read back (RFC 8881 6.4.1.1); computed by 10.5 from the ACL a chmod
+ * makes, 448 of the 512 modes come back as another.  1 brings back
+ * zfs_mode_compute()'s own way everywhere, and with it the rwx that a
+ * chmod takes from OWNER_RIGHTS@ (10.7.1 L9089-9091 has that ACE left
+ * unmodified).  2 computes by 10.5 after a chmod too.
  *
  * zfs_acl_ext_attrs_old: 8.3.7 and 8.3.8 put user extended attributes under
  * ACE4_READ_EXT_ATTRS and ACE4_WRITE_EXT_ATTRS, which ACLs written before
@@ -1259,10 +1265,30 @@ zfs_mode_compute_fs(zfsvfs_t *zfsvfs, uint64_t fmode, zfs_acl_t *aclp,
 {
 	uint64_t mode = zfs_mode_compute(fmode, aclp, pflags, fuid, fgid);
 
-	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && !zfs_acl_mode_old)
+	if (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 && zfs_acl_mode_old != 1)
 		mode = (mode & ~(S_IRWXU|S_IRWXG|S_IRWXO)) |
 		    zfs_mode_compute_draft(aclp, fuid, fgid);
 	return (mode);
+}
+
+/*
+ * Whether the rwx of the mode stay as asked when the ACL is made from the
+ * mode, or is not changed: see zfs_acl_mode_old.
+ */
+boolean_t
+zfs_acl_mode_keep(zfsvfs_t *zfsvfs)
+{
+	return (zfsvfs->z_acl_type == ZFS_ACLTYPE_NFSV4 &&
+	    zfs_acl_mode_old == 0);
+}
+
+/* The mode computed, with the rwx of the mode asked for. */
+uint64_t
+zfs_mode_keep_rwx(uint64_t computed, uint64_t asked)
+{
+	uint64_t rwx = S_IRWXU | S_IRWXG | S_IRWXO;
+
+	return ((computed & ~rwx) | (asked & rwx));
 }
 
 /*
@@ -1381,11 +1407,16 @@ zfs_acl_chown_setattr(znode_t *zp)
 	ASSERT(MUTEX_HELD(&zp->z_acl_lock));
 
 	error = zfs_acl_node_read(zp, B_TRUE, &aclp, B_FALSE);
-	if (error == 0 && aclp->z_acl_count > 0)
-		zp->z_mode = ZTOI(zp)->i_mode =
-		    zfs_mode_compute_fs(ZTOZSB(zp), zp->z_mode, aclp,
-		    &zp->z_pflags, KUID_TO_SUID(ZTOI(zp)->i_uid),
+	if (error == 0 && aclp->z_acl_count > 0) {
+		uint64_t mode = zfs_mode_compute_fs(ZTOZSB(zp), zp->z_mode,
+		    aclp, &zp->z_pflags, KUID_TO_SUID(ZTOI(zp)->i_uid),
 		    KGID_TO_SGID(ZTOI(zp)->i_gid));
+
+		/* A chown sets no ACL: see zfs_acl_mode_old. */
+		if (zfs_acl_mode_keep(ZTOZSB(zp)))
+			mode = zfs_mode_keep_rwx(mode, zp->z_mode);
+		zp->z_mode = ZTOI(zp)->i_mode = mode;
+	}
 
 	/*
 	 * Some ZFS implementations (ZEVO) create neither a ZNODE_ACL
@@ -1610,8 +1641,29 @@ ace_trivial_common(void *acep, int aclcnt,
  * zfs_setacl passes a non-NULL inherit pointer (ihp) to indicate that it's
  * already checked the acl and knows whether to inherit.
  */
+static int zfs_aclset_mode(znode_t *, zfs_acl_t *, cred_t *, dmu_tx_t *,
+    boolean_t);
+
 int
 zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
+{
+	return (zfs_aclset_mode(zp, aclp, cr, tx, B_FALSE));
+}
+
+/*
+ * The same where the ACL is made from zp->z_mode (a chmod, a create): its
+ * rwx stay unless zfs_acl_mode_old says otherwise.
+ */
+int
+zfs_aclset_chmod(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
+{
+	return (zfs_aclset_mode(zp, aclp, cr, tx,
+	    zfs_acl_mode_keep(ZTOZSB(zp))));
+}
+
+static int
+zfs_aclset_mode(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx,
+    boolean_t keep)
 {
 	int			error;
 	zfsvfs_t		*zfsvfs = ZTOZSB(zp);
@@ -1627,6 +1679,8 @@ zfs_aclset_common(znode_t *zp, zfs_acl_t *aclp, cred_t *cr, dmu_tx_t *tx)
 
 	mode = zfs_mode_compute_fs(zfsvfs, mode, aclp, &zp->z_pflags,
 	    KUID_TO_SUID(ZTOI(zp)->i_uid), KGID_TO_SGID(ZTOI(zp)->i_gid));
+	if (keep)
+		mode = zfs_mode_keep_rwx(mode, zp->z_mode);
 
 	zp->z_mode = ZTOI(zp)->i_mode = mode;
 	SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_MODE(zfsvfs), NULL,
@@ -1792,9 +1846,8 @@ zfs_acl_chmod_full_keeps(boolean_t isdir, uint16_t type, uint16_t *iflags)
 }
 
 /*
- * nfsv4 says the ACL is the client's (acltype=nfsv4): the mode is then
- * computed as draft-ietf-nfsv4-acls-update-06 10.5 has it, unless
- * zfs_acl_mode_old, and an OWNER_RIGHTS@ ACE is left alone (10.7.1).
+ * nfsv4 says the ACL is the client's (acltype=nfsv4): an OWNER_RIGHTS@
+ * ACE is then left alone (10.7.1) unless zfs_acl_mode_old is 1.
  */
 static void
 zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
@@ -1855,7 +1908,7 @@ zfs_acl_chmod(boolean_t isdir, uint64_t mode, boolean_t split, boolean_t trim,
 		if (iflags & ACE_OWNER_RIGHTS) {
 			/* zfs_acl_mode_old: see there. */
 			if (!(iflags & ACE_INHERIT_ONLY_ACE) &&
-			    (zfs_acl_mode_old || !nfsv4))
+			    (zfs_acl_mode_old == 1 || !nfsv4))
 				access_mask &= ~OGE_CLEAR;
 			owner_rights = B_TRUE;
 		} else if (discard) {
@@ -2322,9 +2375,15 @@ zfs_acl_ids_create(znode_t *dzp, int flag, vattr_t *vap, cred_t *cr,
 	}
 
 	if (inherited || vsecp) {
+		uint64_t asked = acl_ids->z_mode;
+
 		acl_ids->z_mode = zfs_mode_compute_fs(zfsvfs, acl_ids->z_mode,
 		    acl_ids->z_aclp, &acl_ids->z_aclp->z_hints,
 		    acl_ids->z_fuid, acl_ids->z_fgid);
+		/* The ACL was made from the mode: see zfs_acl_mode_old. */
+		if (!vsecp && need_chmod && zfs_acl_mode_keep(zfsvfs))
+			acl_ids->z_mode = zfs_mode_keep_rwx(acl_ids->z_mode,
+			    asked);
 		if (ace_trivial_common(acl_ids->z_aclp, 0, zfs_ace_walk) == 0)
 			acl_ids->z_aclp->z_hints |= ZFS_ACL_TRIVIAL;
 	}
@@ -3563,7 +3622,9 @@ ZFS_MODULE_PARAM(zfs, zfs_, acl_trivial_old, INT, ZMOD_RW,
 	"Leave read_ext_attrs out of the ACEs made from a mode");
 
 ZFS_MODULE_PARAM(zfs, zfs_, acl_mode_old, INT, ZMOD_RW,
-	"Compute the mode from the ACL as ZFS always has");
+	"0: the mode of an ACL set by draft-ietf-nfsv4-acls-update-06 10.5, "
+	"a chmod keeps its mode; 1: as ZFS always has; 2: 10.5 after a chmod "
+	"too");
 
 ZFS_MODULE_PARAM(zfs, zfs_, acl_ext_attrs_old, INT, ZMOD_RW,
 	"Do not check read_ext_attrs and write_ext_attrs for user xattrs");
