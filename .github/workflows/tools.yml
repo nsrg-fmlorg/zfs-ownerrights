@@ -96,7 +96,7 @@ jobs:
             $RUNNER_TEMP $RUNNER_TEMP $RUNNER_TEMP $RUNNER_TEMP > $RUNNER_TEMP/t.conf
           bin/test_nfs4_acls $RUNNER_TEMP/t.conf 2>&1 | tee $RUNNER_TEMP/out/test_nfs4_acls.log | tail -30
           ! grep -q -E '^(failure|error):|PANIC|INTERNAL ERROR' $RUNNER_TEMP/out/test_nfs4_acls.log
-          grep -q -E '^\[  PASSED  \]' $RUNNER_TEMP/out/test_nfs4_acls.log
+          grep -q '^success: test_dacl_to_extended_who_nfs4' $RUNNER_TEMP/out/test_nfs4_acls.log
           sudo make install > $RUNNER_TEMP/out/samba-install.log 2>&1 || { tail -20 $RUNNER_TEMP/out/samba-install.log; exit 1; }
           sudo cp $RUNNER_TEMP/out/test_nfs4_acls.log /opt/sorr/
           ls /opt/sorr/lib/vfs | grep nfs4
