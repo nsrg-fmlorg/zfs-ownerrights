@@ -46,12 +46,23 @@ function RunAs($user, $cmd) {
     $out = "C:\w3\t$($script:n).txt"
     Set-Content -Path $bat -Encoding ascii -Value "@echo off`r`n($cmd) > `"$out`" 2>&1`r`necho rc=%ERRORLEVEL% >> `"$out`""
     $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", $sec)
-    "=== [$user] $cmd"
+    # A command that does not come back in 180 s is killed and said so, so
+    # one hung NFS call does not take the rest of the run with it.  Every
+    # result also goes to the shared folder at once.
+    $r = @("=== [$user] $cmd")
     try {
-        Start-Process -FilePath cmd.exe -ArgumentList '/c', $bat -Credential $cred `
-            -WorkingDirectory 'C:\w3' -LoadUserProfile -Wait -WindowStyle Hidden
-    } catch { "START FAILED: $_" }
-    if (Test-Path $out) { Get-Content $out } else { '(no output file)' }
+        $p = Start-Process -FilePath cmd.exe -ArgumentList '/c', $bat -Credential $cred `
+            -WorkingDirectory 'C:\w3' -LoadUserProfile -WindowStyle Hidden -PassThru
+        if (-not $p.WaitForExit(180000)) {
+            $r += "HUNG after 180s, killed"
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Get-Process cmd, powershell -IncludeUserName -ErrorAction SilentlyContinue |
+                Where-Object { $_.UserName -like "*\$user" } | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+    } catch { $r += "START FAILED: $_" }
+    if (Test-Path $out) { $r += Get-Content $out } else { $r += '(no output file)' }
+    Add-Content -Path \\host.lan\Data\win-v3-progress.log -Value $r -ErrorAction SilentlyContinue
+    $r
 }
 
 "##### how each member is seen"

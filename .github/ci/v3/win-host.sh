@@ -24,7 +24,7 @@ WAIT)
 	done
 	ls -l $W/shared
 	mkdir -p "$4"
-	cp $W/shared/win-v3.log "$4/" 2>/dev/null || echo "no log"
+	cp $W/shared/win-v3.log "$4/" 2>/dev/null || echo "no log"; cp $W/shared/win-v3-progress.log "$4/" 2>/dev/null || true
 	docker logs win > "$4/win-docker.log" 2>&1
 	[ -e $W/shared/done.txt ]
 	;;

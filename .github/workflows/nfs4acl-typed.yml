@@ -124,7 +124,7 @@ jobs:
         timeout-minutes: 15
         run: |
           scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-fb.sh freebsd:/var/tmp/
-          ssh freebsd 'sh /var/tmp/users-fb.sh; mkdir -p /mnt/v3 && mount -t nfs -o nfsv3,tcp 10.0.2.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 fb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-freebsd.txt
+          ssh freebsd 'sh /var/tmp/users-fb.sh; mkdir -p /mnt/v3 && mount -t nfs -o nfsv3,tcp 192.168.122.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 fb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-freebsd.txt
       - uses: vmactions/netbsd-vm@v1
         continue-on-error: true
         with:
@@ -138,7 +138,7 @@ jobs:
         timeout-minutes: 15
         run: |
           scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-nb.sh netbsd:/var/tmp/
-          ssh netbsd 'sh /var/tmp/users-nb.sh; mkdir -p /mnt/v3 && mount_nfs -3 -T 10.0.2.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 nb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-netbsd.txt
+          ssh netbsd 'sh /var/tmp/users-nb.sh; mkdir -p /mnt/v3 && mount_nfs -3 -T 192.168.122.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 nb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-netbsd.txt
       - name: Windows
         continue-on-error: true
         timeout-minutes: 60
