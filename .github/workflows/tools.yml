@@ -49,7 +49,7 @@ jobs:
             echo "$n $(git -C ext/$n log -1 --format='%H %s')" | tee -a $RUNNER_TEMP/out/commits.txt
           done
           git log -1 --format='zfs %H %s' | tee -a $RUNNER_TEMP/out/commits.txt
-          echo "skey=lx-samba-$(git -C ext/samba rev-parse HEAD)-1" >> "$GITHUB_OUTPUT"
+          echo "skey=lx-samba-$(git -C ext/samba rev-parse HEAD)-2" >> "$GITHUB_OUTPUT"
       - name: libarchive, the text form of the new who
         run: |
           cmake -S ext/libarchive -B .la -G Ninja -DENABLE_TEST=ON -DENABLE_OPENSSL=OFF > /dev/null
