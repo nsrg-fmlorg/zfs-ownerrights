@@ -85,7 +85,7 @@ jobs:
           ./configure --prefix=/opt/sorr --enable-selftest --with-shared-modules=vfs_nfs4acl_xattr \
             --without-ad-dc --without-ldap --without-ads --without-json --without-libarchive \
             --without-pam --without-systemd --without-gpgme --disable-cups --disable-iprint \
-            --without-lttng --without-libunwind > $RUNNER_TEMP/out/samba-configure.log 2>&1 ||
+            --without-lttng --without-libunwind --without-ldb-lmdb > $RUNNER_TEMP/out/samba-configure.log 2>&1 ||
             { tail -40 $RUNNER_TEMP/out/samba-configure.log; exit 1; }
           make -j$(nproc) > $RUNNER_TEMP/out/samba-build.log 2>&1 ||
             { grep -n 'error' $RUNNER_TEMP/out/samba-build.log | head -30; tail -30 $RUNNER_TEMP/out/samba-build.log; exit 1; }
