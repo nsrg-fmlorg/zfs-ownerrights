@@ -3904,6 +3904,22 @@ zfs_pathconf(vnode_t *vp, int cmd, ulong_t *valp, cred_t *cr,
 		zfs_exit(zfsvfs, FTAG);
 		return (0);
 
+#ifdef _PC_ACL_NFS4_DEFALL
+	/*
+	 * acmi_defall of the draft's 8.3.15: what someone that no ACE
+	 * names, nor the implicit rights of the owner (zfs_zaccess()), is
+	 * let do.  zfs_getattr() asks ACE_READ_ATTRIBUTES of a non-trivial
+	 * ACL, zfs_getacl() ACE_READ_ACL and zfs_setattr()
+	 * ACE_WRITE_ATTRIBUTES, and zfs_zaccess()
+	 * leaves ACE_SYNCHRONIZE to secpolicy_vnode_chown(): none are had
+	 * without an ACE.  Only ACE_DELETE is, where deletion goes by 8.3.20
+	 * (zfs_zaccess_delete(): an unnamed DELETE passes).
+	 */
+	case _PC_ACL_NFS4_DEFALL:
+		*valp = zfs_acl_delete_old ? 0 : ACE_DELETE;
+		return (0);
+#endif
+
 	/*
 	 * The ACEs that VOP_SETACL is sure to take: chmod(2) may split each
 	 * one in two and add six, which must still fit (zfs_netbsd_setacl()).
