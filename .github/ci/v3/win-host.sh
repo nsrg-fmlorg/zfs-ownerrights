@@ -7,7 +7,7 @@ W=$HOME/win
 case $1 in
 START)
 	mkdir -p $W/oem $W/shared $W/storage
-	cp "$here/install.bat" "$here/win-v3.ps1" $W/oem/
+	cp "$here/install.bat" "$here/win-v3.ps1" "$here/nfsattr.ps1" $W/oem/
 	echo "$2 $3" > $W/oem/target.txt
 	df -h / | tail -1
 	docker run -d --name win -e VERSION=2022 -e DISK_SIZE=40G -e RAM_SIZE=4G -e CPU_CORES=2 \

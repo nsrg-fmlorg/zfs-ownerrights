@@ -62,7 +62,7 @@ function Act($d, $name, $user, $cmd) {
     $f = "$d\$name"
     RunAs m1 "echo a>$f"
     RunAs $user $cmd.Replace('@F@', $f)
-    RunAs m1 "icacls $f"
+    RunAs m1 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\OEM\nfsattr.ps1 $f"
 }
 foreach ($a in 'v3or-win', 'v3st-win') {
     $d = "$Share\$a"
@@ -79,8 +79,17 @@ foreach ($a in 'v3or-win', 'v3st-win') {
     Act $d 'icacls-m2-grant' m2 'icacls @F@ /grant Everyone:F'
     Act $d 'icacls-out-grant' out 'icacls @F@ /grant Everyone:F'
     Act $d 'setacl-m1' m1 'powershell -NoProfile -Command "$a=Get-Acl @F@; $a.SetAccessRuleProtection($true,$false); Set-Acl @F@ $a"'
-    Act $d 'attrib-m1' m1 'attrib +r @F@'
-    Act $d 'attrib-m2' m2 'attrib +r @F@'
+    # chmod and chown as Cygwin does them on NFS: the NfsV3Attributes EA.
+    $na = 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\OEM\nfsattr.ps1 @F@'
+    Act $d 'chmod-m1-600' m1 "$na mode=600"
+    Act $d 'chmod-m1-660' m1 "$na mode=660"
+    Act $d 'chmod-m1-777' m1 "$na mode=777"
+    Act $d 'chmod-m2-666' m2 "$na mode=666"
+    Act $d 'chmod-out-666' out "$na mode=666"
+    Act $d 'chgrp-m1-solo' m1 "$na gid=3001"
+    Act $d 'chown-m1-m2' m1 "$na uid=2002"
+    Act $d 'ro-m1' m1 'powershell -NoProfile -Command "(Get-Item @F@).IsReadOnly = $true"'
+    Act $d 'ro-m2' m2 'powershell -NoProfile -Command "(Get-Item @F@).IsReadOnly = $true"'
     Act $d 'setowner-m1-m2' m1 'icacls @F@ /setowner m2'
     Act $d 'utime-m1' m1 'powershell -NoProfile -Command "(Get-Item @F@).LastWriteTime = ''2020-01-01''"'
     Act $d 'utime-m2' m2 'powershell -NoProfile -Command "(Get-Item @F@).LastWriteTime = ''2020-01-01''"'
@@ -101,8 +110,8 @@ foreach ($a in 'v3or-win', 'v3st-win') {
     RunAs m1 "powershell -NoProfile -Command `"`$s=[IO.File]::Open('$d\excl-m1','CreateNew','ReadWrite'); `$s.Close()`""
     RunAs m1 "powershell -NoProfile -Command `"`$s=[IO.File]::Open('$d\excl-m1','CreateNew','ReadWrite'); `$s.Close()`""
     RunAs out "echo n>$d\new-out"
-    foreach ($x in 'new-m1', 'dir-m1', 'dir-m1\sub', 'excl-m1', 'new-out') { RunAs m1 "icacls $d\$x" }
-    RunAs m1 "icacls $d\new-m1 /grant Everyone:F"
+    foreach ($x in 'new-m1', 'dir-m1', 'dir-m1\sub', 'excl-m1', 'new-out') { RunAs m1 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\OEM\nfsattr.ps1 $d\$x" }
+    RunAs m1 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\OEM\nfsattr.ps1 $d\new-m1 mode=600"
 }
 Get-Date -Format o
 "WINV3-DONE"
