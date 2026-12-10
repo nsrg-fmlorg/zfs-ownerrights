@@ -7,9 +7,9 @@ concurrency:
 jobs:
   xdacl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 45
     env:
-      LINUX_REF: acl-ownerrights-73d
+      LINUX_REF: acl-ownerrights-73e
     steps:
       - uses: actions/checkout@v4
       - name: Packages
@@ -25,7 +25,7 @@ jobs:
           chmod a+rx $HOME
       - name: Kernel
         run: |
-          git clone -q --depth 1 -b $LINUX_REF https://github.com/zakinko/linux.git $HOME/linux
+          git clone -q --depth 1 -b $LINUX_REF https://github.com/nsrg-fmlorg/linux.git $HOME/linux
           cd $HOME/linux
           git log -1 --format='%H %s'
           vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig) \
@@ -92,7 +92,7 @@ jobs:
       # name, for the user that bears ACE4_IDENTIFIER_GROUP.
       - name: draft-06
         if: always()
-        timeout-minutes: 40
+        timeout-minutes: 10
         run: |
           sudo useradd -M -N -u 2009 -g 100 d6u
           printf '[General]\nDomain = localdomain\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n[Mapping]\nNobody-User = nobody\nNobody-Group = nogroup\n' | sudo tee /etc/idmapd.conf

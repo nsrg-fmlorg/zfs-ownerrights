@@ -196,22 +196,53 @@ has "AUDIT stays" "$(acl $F system.nfs4_acl)" "2 0x10 0x1 2004"
 has "OWNER_RIGHTS@ stays" "$a" "0 0x0 0x20000 OWNER_RIGHTS@"
 want "the mode" "$(stat -c %a $F)" 750
 
-# 10.5, R17: the mode from the ACL.  The round trip of every chmod, both ways.
+# 10.5, R17: the mode from the ACL.  0 (the default) computes it so when an
+# ACL is set, and a chmod or a chown keeps the mode; 1 is the old way; 2
+# computes by 10.5 after a chmod too.
 LABEL="10.5 mode"
-echo a > $D/m
-for old in 0 1; do
-	param acl_mode_old $old
+# rt <file> <label>: chmod to each of the 512 modes; $bad is how many differ
+rt() {
 	bad=0; list=
 	for m in $(seq 0 511); do
-		o=$(printf %o $m); chmod $o $D/m
-		g=$(stat -c %a $D/m)
+		o=$(printf %o $m); chmod $o $1
+		g=$(stat -c %a $1)
 		[ "$(printf %o 0$g)" = "$o" ] || { bad=$((bad + 1)); [ $bad -le 8 ] && list="$list $o->$g"; }
 	done
-	echo "NOTE: $LABEL: acl_mode_old=$old: $bad of 512 modes come back different:$list"
+	echo "NOTE: $LABEL: $2: $bad of 512 modes come back different:$list"
+}
+# chowns <file> <label>: a chown after a chmod keeps the mode
+chowns() {
+	for o in 70 457 407 1 754 640; do
+		chmod $o $1; chown 2001:2002 $1
+		want "$2: chown after chmod $o" "$(stat -c %a $1)" $o
+		chown 0:0 $1
+	done
+}
+# setmode <file> <label> <want>: the mode of an ACL set (10.8)
+setmode() {
+	$A6 set $1 system.nfs4_acl "0:0:0x1:OWNER@,0:0:0x23:GROUP@,0:0:0x1:EVERYONE@"
+	want "$2: the mode of an ACL set" "$(stat -c %a $1)" $3
+}
+echo a > $D/m
+echo a > $T/p/mn
+want "acl_mode_old is 0 by default" "$(cat $P/zfs_acl_mode_old)" 0
+for old in 0 1 2; do
+	param acl_mode_old $old
+	rt $D/m "acl_mode_old=$old"
+	[ $old = 2 ] || want "acl_mode_old=$old: every chmod comes back" $bad 0
 	for o in 644 755 600 700 750 640 444 777 711; do
 		chmod $o $D/m
 		want "acl_mode_old=$old chmod $o" "$(stat -c %a $D/m)" $o
 	done
+	[ $old = 2 ] || chowns $D/m "acl_mode_old=$old"
+	# named ACEs, which aclmode=passthrough keeps through each chmod
+	$A6 set $T/p/mn system.nfs4_acl "0:0:0x1f01ff:OWNER@,0:0:0x3:2001,1:0:0x2:2002,0:0:0x120081:EVERYONE@"
+	rt $T/p/mn "acl_mode_old=$old, named ACEs"
+	[ $old = 2 ] || want "acl_mode_old=$old: with named ACEs too" $bad 0
+	has "acl_mode_old=$old: the named ACEs stay" "$(acl $T/p/mn system.nfs4_acl)" "2002"
+	# OWNER@ r, GROUP@ rwx, EVERYONE@ r: 10.5 gives 774, the old way 474
+	[ $old = 1 ] && w=474 || w=774
+	setmode $D/m "acl_mode_old=$old" $w
 done
 param acl_mode_old 0
 
@@ -237,6 +268,8 @@ rpc.mountd
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime
 NP=/sys/module/nfsd/parameters
+LABEL="10.10 exclusive"
+want "excl_create_acl is off by default" "$(cat $NP/excl_create_acl)" N
 server() { # acl_choice xdacl excl_create_acl
 	rpc.nfsd 0
 	echo $1 > $NP/acl_choice; echo $2 > $NP/xdacl
@@ -263,14 +296,14 @@ pynfs() {
 server Y Y Y
 D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=1 pynfs "all" \
     D6CH1 D6CH2 D6CH3 D6ER1 D6ER2 D6E1 D6D1 D6M1 D6F1 D6F2 D6W1 D6W2 D6W3 \
-    D6W4 D6S1 D6X1 D6T1 D6A1
+    D6W4 D6S1 D6X1 D6T1 D6A1 D6DA
 server N Y Y
 D6_FS=zfs D6_CHOICE=0 D6_XDACL=1 pynfs "no ACL_Choice" D6CH1 D6ER1 D6ER2 D6W2
 server Y Y N
 D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_EXCLACL=0 pynfs "excl_create_acl=N" D6X1
 param acl_delete_old 1
 server Y Y Y
-D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_DELOLD=1 pynfs "acl_delete_old=1" D6CH2
+D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_DELOLD=1 pynfs "acl_delete_old=1" D6CH2 D6DA
 param acl_delete_old 0
 zfs set aclmode=full tank/d
 D6_FS=zfs D6_CHOICE=1 D6_XDACL=1 D6_SMBIT=10 pynfs "aclmode=full" D6CH2
@@ -317,6 +350,15 @@ if [ -x $XT/nfs4_getfacl ]; then
 	o=$($XT/nfs4_getfacl --xdacl $B/m4.2/cr/d 2>&1); echo "$o" | sed 's/^/  tool: /'
 	has "nfs4_getfacl shows CREATOR_OWNER@" "$o" "CREATOR_OWNER@"
 fi
+# 10.5 over NFS: chmod and chown keep the mode, an ACL set has 10.5's.
+LABEL="10.5 mode, nfs"
+echo a > $B/m4.2/nm
+rt $B/m4.2/nm "nfs 4.2"
+want "nfs: every chmod comes back" $bad 0
+chowns $B/m4.2/nm "nfs"
+echo a > $B/m4.2/ns
+$A6 set $B/m4.2/ns system.nfs4_acl "0:0:0x1:OWNER@,0:0:0x23:GROUP@,0:0:0x1:EVERYONE@"
+want "nfs: the mode of an ACL set" "$(stat -c %a $B/m4.2/ns)" 774
 umount $B/m4.0 $B/m4.2
 server N Y Y
 mount -t nfs -o vers=4.2,nolock 127.0.0.1:/d $B/m4.2
