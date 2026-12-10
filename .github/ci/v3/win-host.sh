@@ -16,6 +16,10 @@ START)
 	    --stop-timeout 30 docker.io/dockurr/windows
 	;;
 WAIT)
+	# What the server's mapped ports answer at the address Windows uses.
+	a=$(cat $W/oem/target.txt | cut -d' ' -f1)
+	for t in -u -t; do rpcinfo $t $a 100005 3; rpcinfo $t $a 100003 3; done 2>&1
+	showmount -e $a 2>&1 | head -5
 	i=0
 	while [ $i -lt ${WINWAIT:-150} ]; do
 		[ -e $W/shared/done.txt ] && break

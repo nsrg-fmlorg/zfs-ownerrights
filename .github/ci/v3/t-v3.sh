@@ -68,7 +68,8 @@ for A in $M/v3or-$L $M/v3st-$L; do
 	if [ -n "$NA" ]; then
 		echo "--- POSIX ACL tools"
 		mk $A/pacl
-		as m1 "getfacl $A/pacl"
+		echo "    getfacl (GETACL) as m1:"
+		su -m m1 -c "getfacl -n $A/pacl" 2>&1 | sed 's/^/      /'
 		act $A pacl-m1-m m1 'setfacl -m u:2003:rw F'
 		act $A pacl-m1-b m1 'setfacl -b F'
 		act $A pacl-m1-k m1 'setfacl -k F'
@@ -76,7 +77,7 @@ for A in $M/v3or-$L $M/v3st-$L; do
 		act $A pacl-root-m root 'setfacl -m u:2003:r F'
 		act $A pacl-root-b root 'setfacl -b F'
 		as m1 "setfacl -d -m u:2003:rwx $A/dir-022"
-		as m1 "getfacl $A/dir-022"
+		su -m m1 -c "getfacl -n $A/dir-022" 2>&1 | sed 's/^/      /'
 	fi
 done
 echo "t-v3 done"

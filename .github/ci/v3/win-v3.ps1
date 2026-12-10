@@ -68,6 +68,10 @@ function RunAs($user, $cmd) {
     $r
 }
 
+"##### the server as Windows reaches it"
+foreach ($p in 111, 2049, 4046) { "tcp $p " + (Test-NetConnection $Server -Port $p -WarningAction SilentlyContinue).TcpTestSucceeded }
+rpcinfo -p $Server 2>&1 | Out-String
+showmount -e $Server 2>&1 | Out-String
 "##### how each member is seen"
 foreach ($u in 'm1', 'm2', 'out') {
     RunAs $u "mount -o mtype=hard $Share X: & mount & net use X: /delete /y"
