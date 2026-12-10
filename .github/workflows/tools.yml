@@ -31,7 +31,7 @@ jobs:
             libtirpc-dev libudev-dev uuid-dev zlib1g-dev python3-dev python3-cffi \
             python3-setuptools linux-headers-$(uname -r) nfs4-acl-tools attr rsync zstd libtool-bin \
             libgnutls28-dev libacl1-dev pkg-config bison flex rpcsvc-proto libpopt-dev \
-            cmake ninja-build libarchive-tools samba smbclient samba-vfs-modules
+            cmake ninja-build libarchive-tools samba smbclient samba-vfs-modules libparse-yapp-perl
           sudo systemctl stop smbd nmbd samba-ad-dc 2>/dev/null || true
           dpkg-query -W samba libarchive-tools coreutils tar rsync
           chmod a+rx $HOME
