@@ -1,13 +1,22 @@
 name: nfs4acl-typed
 on:
   workflow_dispatch:
+# NFSv3 on the OWNER_RIGHTS@ server (2026-12-11).  The branch keeps the
+# name of the workflow on the default branch so that it can be dispatched;
+# what it runs is only the NFSv3 measurements.  The kernel (nsrg-fmlorg/linux
+# acl-ownerrights-73e, the code of acl-ownerrights-v8 on 7.3) and this ZFS
+# are built as the typed workflow builds them; a VM serves tank/s over NFSv3
+# with NFSACL, its ports 111, 2049 and 4046 mapped on the runner.  Clients:
+# the runner's Linux (with NFSACL and with noacl), a FreeBSD 15.1 and a
+# NetBSD 11.0 VM at their gateway, and Windows Server 2022 (Client for NFS)
+# at the docker bridge.  The time limit is twice the first run's.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   xdacl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       LINUX_REF: acl-ownerrights-73e
     steps:
@@ -60,98 +69,84 @@ jobs:
           sh .github/ci/xdacl-prep.sh
           sh .github/ci/draft06-prep.sh
           (cd .pynfs && ./setup.py build) | tail -3
-      - name: Checks from before the change
+      - name: The runner's own NFS server and rpcbind off, room for Windows
         run: |
-          mkdir -p $RUNNER_TEMP/out
-          cd $HOME/linux
-          vng --run . --user root --cpus 4 --memory 4G --rwdir /tmp \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/nfs4acl-typed.sh $GITHUB_WORKSPACE" 2>&1 | tee $RUNNER_TEMP/out/typed.log
-          grep -q 'PASS:' $RUNNER_TEMP/out/typed.log
-          ! grep -q 'FAIL:' $RUNNER_TEMP/out/typed.log
-      # The tables of the tree before, with the old ports carrying the entry.
-      - name: OWNER_RIGHTS@, the old ports carrying it
-        if: always()
-        run: |
-          cd $HOME/linux
-          vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp \
-            --exec "EXPECT=1 RAWBACK=1 sh $GITHUB_WORKSPACE/.github/ci/ownerrights-zfs.sh nfs /run/zor $GITHUB_WORKSPACE" 2>&1 |
-            tee $RUNNER_TEMP/out/ownerrights-nfs.log
-          grep -q 'PASS:' $RUNNER_TEMP/out/ownerrights-nfs.log
-          ! grep -q 'FAIL:' $RUNNER_TEMP/out/ownerrights-nfs.log
-      - name: The two ports
-        if: always()
+          sudo systemctl stop nfs-kernel-server nfs-server rpcbind.socket rpcbind || true
+          sudo systemctl mask nfs-kernel-server nfs-server rpcbind.socket rpcbind || true
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+          sudo ss -lntup | grep -E ':(111|2049|4046) ' || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+          mkdir -p $RUNNER_TEMP/out $RUNNER_TEMP/flags
+      - name: Windows, booting while the clients run
+        run: sh .github/ci/v3/win-host.sh START 172.17.0.1 /run/zv3/tank/s
+      - name: The server
         run: |
           cd $HOME/linux
-          vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/xdacl-zfs.sh nfs /run/zx $GITHUB_WORKSPACE" 2>&1 |
-            tee $RUNNER_TEMP/out/xdacl-nfs.log
-          grep -q 'PASS:' $RUNNER_TEMP/out/xdacl-nfs.log
-          ! grep -q 'FAIL:' $RUNNER_TEMP/out/xdacl-nfs.log
-      # draft-ietf-nfsv4-acls-update-06: ZFS by itself, then nfsd with pynfs
-      # and the kernel's own client.  d6u is a user with no group of its
-      # name, for the user that bears ACE4_IDENTIFIER_GROUP.
-      - name: draft-06
-        if: always()
-        timeout-minutes: 10
-        run: |
-          sudo useradd -M -N -u 2009 -g 100 d6u
-          printf '[General]\nDomain = localdomain\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n[Mapping]\nNobody-User = nobody\nNobody-Group = nogroup\n' | sudo tee /etc/idmapd.conf
-          cd $HOME/linux
-          vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
-            --exec "D6_IDNAME=d6u@localdomain sh $GITHUB_WORKSPACE/.github/ci/draft06-zfs.sh nfs /run/z6 $GITHUB_WORKSPACE" 2>&1 |
-            tee $RUNNER_TEMP/out/draft06-nfs.log
-          grep -q 'PASS: draft06 done' $RUNNER_TEMP/out/draft06-nfs.log
-          ! grep -q 'FAIL:' $RUNNER_TEMP/out/draft06-nfs.log
-      # Clients that know nothing of the xdacl, on the same server with its
-      # defaults.  The server VM stays up in the background; its port 2049 is
-      # the runner's 12049, which ssh takes into the FreeBSD VM.
-      - name: Server for the clients outside
-        if: always()
-        continue-on-error: true
-        run: |
-          mkdir -p $RUNNER_TEMP/flags
-          cd $HOME/linux
-          nohup vng --run . --user root --cpus 2 --memory 4G --rwdir $RUNNER_TEMP/flags \
-            --qemu-opts="-netdev user,id=nfs,hostfwd=tcp:127.0.0.1:12049-:2049 -device virtio-net-pci,netdev=nfs" \
-            --exec "sh $GITHUB_WORKSPACE/.github/ci/ownerrights-serve.sh /run/zor $GITHUB_WORKSPACE $RUNNER_TEMP/flags" \
+          f=
+          for p in 111 2049 4046; do f="$f,hostfwd=tcp::$p-:$p,hostfwd=udp::$p-:$p"; done
+          nohup vng --run . --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP/flags \
+            --qemu-opts="-netdev user,id=nfs$f -device virtio-net-pci,netdev=nfs" \
+            --exec "sh $GITHUB_WORKSPACE/.github/ci/v3/v3-serve.sh /run/zv3 $GITHUB_WORKSPACE $RUNNER_TEMP/flags lxa lxn fb nb win" \
             > $RUNNER_TEMP/out/serve.log 2>&1 < /dev/null &
-          for i in $(seq 60); do
+          for i in $(seq 90); do
             [ -e $RUNNER_TEMP/flags/ready ] && break
             sleep 5
           done
           cat $RUNNER_TEMP/out/serve.log
           test -e $RUNNER_TEMP/flags/ready
-      - name: The Linux client as distributed, 4.0 to 4.2
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
+          rpcinfo -p 127.0.0.1
+      - name: The Linux client, with NFSACL and with noacl
+        timeout-minutes: 15
         run: |
-          for v in 4.0 4.1 4.2; do
-            sudo sh .github/ci/xdacl-linux-client.sh $v 12049 2>&1 |
-              tee $RUNNER_TEMP/out/linux-client-$v.log || true
+          sudo mkdir -p /mnt/v3
+          sudo groupadd -g 2000 orusers; sudo groupadd -g 3000 proj; sudo groupadd -g 3001 solo
+          sudo useradd -u 2001 -g 2000 -G proj,solo -m -s /bin/sh m1
+          sudo useradd -u 2002 -g 2000 -G proj -m -s /bin/sh m2
+          sudo useradd -u 2003 -g 2000 -m -s /bin/sh out
+          for a in lxa lxn; do
+            o=vers=3,proto=tcp,port=2049,mountport=4046,mountproto=tcp,nolock,hard,timeo=100,retrans=2
+            [ $a = lxn ] && o=$o,noacl
+            { sudo mount -v -t nfs -o $o 127.0.0.1:/run/zv3/tank/s /mnt/v3 && grep /mnt/v3 /proc/mounts &&
+              sudo sh .github/ci/v3/t-v3.sh /mnt/v3 $a nfsacl; sudo umount /mnt/v3; } 2>&1 | tee $RUNNER_TEMP/out/v3-linux-$a.txt
           done
       - uses: vmactions/freebsd-vm@v1
-        if: always()
         continue-on-error: true
         with:
           release: '15.1'
-          mem: 4096
+          mem: 2048
           cpu: 2
           sync: 'no'
           copyback: false
           run: uname -a
-      - name: The FreeBSD client, 4.1 and 4.2
-        if: always()
+      - name: The FreeBSD client
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
-          scp -q .github/ci/ownerrights-fbsd-client.sh freebsd:/var/tmp/
-          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
-          for v in 1 2; do
-            ssh freebsd "sh /var/tmp/ownerrights-fbsd-client.sh $v 12049" 2>&1 |
-              tee $RUNNER_TEMP/out/fbsd-client-4.$v.log || true
-          done
-      - name: What the server holds after the clients
+          scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-fb.sh freebsd:/var/tmp/
+          ssh freebsd 'sh /var/tmp/users-fb.sh; mkdir -p /mnt/v3 && mount -t nfs -o nfsv3,tcp 10.0.2.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 fb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-freebsd.txt
+      - uses: vmactions/netbsd-vm@v1
+        continue-on-error: true
+        with:
+          release: '11.0'
+          mem: 1024
+          sync: 'no'
+          copyback: false
+          run: uname -a
+      - name: The NetBSD client
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          scp -q .github/ci/v3/t-v3.sh .github/ci/v3/users-nb.sh netbsd:/var/tmp/
+          ssh netbsd 'sh /var/tmp/users-nb.sh; mkdir -p /mnt/v3 && mount_nfs -3 -T 10.0.2.2:/run/zv3/tank/s /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 nb; umount /mnt/v3' 2>&1 | tee $RUNNER_TEMP/out/v3-netbsd.txt
+      - name: Windows
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          : > $HOME/win/shared/go.txt
+          sh .github/ci/v3/win-host.sh WAIT x x $RUNNER_TEMP/out || true
+          tail -c 30000 $RUNNER_TEMP/out/win-v3.log || true
+      - name: What the server holds
         if: always()
         run: |
           : > $RUNNER_TEMP/flags/done
@@ -160,10 +155,8 @@ jobs:
             sleep 5
           done
           cat $RUNNER_TEMP/out/serve.log
-          grep -q 'PASS: every one still has the entry' $RUNNER_TEMP/out/serve.log
-          ! grep -h 'FAIL:' $RUNNER_TEMP/out/linux-client-*.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: typed-xdacl
+          name: nfsv3
           path: ${{ runner.temp }}/out
