@@ -802,7 +802,11 @@ zfs_mknode_impl(znode_t *dzp, vattr_t *vap, dmu_tx_t *tx, cred_t *cr,
 
 	if (obj_type == DMU_OT_ZNODE ||
 	    acl_ids->z_aclp->z_version < ZFS_ACL_VERSION_FUID) {
-		VERIFY0(zfs_aclset_common(*zpp, acl_ids->z_aclp, cr, tx));
+		/*
+		 * As above: the rwx bits are those zfs_acl_ids_create()
+		 * settled on, which zfs_aclset_common() would compute again.
+		 */
+		VERIFY0(zfs_aclset_chmod(*zpp, acl_ids->z_aclp, cr, tx));
 	}
 	kmem_free(sa_attrs, sizeof (sa_bulk_attr_t) * ZPL_END);
 	ZFS_OBJ_HOLD_EXIT(zfsvfs, obj);
