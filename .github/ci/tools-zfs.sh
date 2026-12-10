@@ -159,8 +159,10 @@ smb() {
 	echo "  d after -S as read: $(line $S/d)"
 	nco=$(full $S/d | grep -c CREATOR_OWNER@); ncg=$(full $S/d | grep -c CREATOR_GROUP@)
 	reset
+	# F1 has an entry for 2003 already: count what the attempt adds.
+	b=$(full $S/f | grep -c ':2003:')
 	run $1/smbcacls -U m1%pw --numeric -a 'ACL:S-1-22-1-2003:ALLOWED/0x0/R' //127.0.0.1/$2 f
-	nm=$(full $S/f | grep -c ':2003:')
+	nm=$(($(full $S/f | grep -c ':2003:') - b))
 	echo "  counts: seen=$nsid add=$na set=$ns added=$ng creator_owner=$nco creator_group=$ncg owner_change=$nm"
 }
 echo "--- the distribution's Samba"
