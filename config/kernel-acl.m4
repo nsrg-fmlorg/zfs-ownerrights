@@ -260,6 +260,28 @@ AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_XDACL], [
 ])
 
 dnl #
+dnl # The ACL type NFS4ACL_XACL: the acl attribute with the principals RFC
+dnl # 8881 does not have, for an NFSv4 client that said it knows them.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_NFS4_ACL_XACL], [
+	ZFS_LINUX_TEST_SRC([nfs4_acl_xacl], [
+		#include <linux/nfs4_acl.h>
+	],[
+		enum nfs4_acl_type t __attribute__ ((unused)) = NFS4ACL_XACL;
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_NFS4_ACL_XACL], [
+	AC_MSG_CHECKING([whether NFS4ACL_XACL exists])
+	ZFS_LINUX_TEST_RESULT([nfs4_acl_xacl], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE(HAVE_NFS4_ACL_XACL, 1, [NFS4ACL_XACL exists])
+	],[
+		AC_MSG_RESULT(no)
+	])
+])
+
+dnl #
 dnl # draft-ietf-nfsv4-acls-update: the ACL_Choice operation, the dacl and
 dnl # sacl for every filesystem that has them, and the superblock flag for
 dnl # a filesystem that names no one without an id.
@@ -319,6 +341,7 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_ACL], [
 	ZFS_AC_KERNEL_SRC_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_OWNER_RIGHTS
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_XDACL
+	ZFS_AC_KERNEL_SRC_NFS4_ACL_XACL
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_CHOICE
 	ZFS_AC_KERNEL_SRC_NFS4_ACL_WHO_CREATOR
 ])
@@ -331,6 +354,7 @@ AC_DEFUN([ZFS_AC_KERNEL_ACL], [
 	ZFS_AC_KERNEL_INODE_OPERATIONS_NFS4_ACL
 	ZFS_AC_KERNEL_NFS4_ACL_WHO_OWNER_RIGHTS
 	ZFS_AC_KERNEL_NFS4_ACL_XDACL
+	ZFS_AC_KERNEL_NFS4_ACL_XACL
 	ZFS_AC_KERNEL_NFS4_ACL_CHOICE
 	ZFS_AC_KERNEL_NFS4_ACL_WHO_CREATOR
 ])
