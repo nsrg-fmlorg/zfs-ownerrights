@@ -1468,6 +1468,7 @@ nfs4acl_ace_check(uint32_t type, uint32_t flags, uint32_t mask)
 typedef enum {
 	NFS4ACL_PORT_ACL,
 	NFS4ACL_PORT_XDACL,
+	NFS4ACL_PORT_XACL,	/* the acl with every principal */
 	NFS4ACL_PORT_DACL,	/* RFC 8881 6.2.2, ALLOW and DENY */
 	NFS4ACL_PORT_SACL,	/* RFC 8881 6.2.3, AUDIT and ALARM */
 } nfs4acl_port_t;
@@ -1501,7 +1502,7 @@ nfs4acl_port_hides(nfs4acl_port_t port, const ace_t *ace)
 	if (port == NFS4ACL_PORT_DACL &&
 	    ace->a_type > ACE_ACCESS_DENIED_ACE_TYPE)
 		return (B_TRUE);
-	if (!nfs4acl_ace_extended(ace))
+	if (!nfs4acl_ace_extended(ace) || port == NFS4ACL_PORT_XACL)
 		return (B_FALSE);
 #ifdef HAVE_NFS4_ACL_XDACL
 	return (nfs4_acl_type_hides_extended(NFS4ACL_ACL));
@@ -1601,7 +1602,7 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 	 * not set the flags, which ZFS keeps once for the whole ACL: the
 	 * dacl's, as the xdacl's, are the ones given.
 	 */
-	if (port == NFS4ACL_PORT_ACL) {
+	if (port == NFS4ACL_PORT_ACL || port == NFS4ACL_PORT_XACL) {
 		vsec->vsa_aclflags = (cur.vsa_aclflags & ~ACL_DEFAULTED) |
 		    ACL_PROTECTED;
 		vsec->vsa_mask |= VSA_ACE_ACLFLAGS;
@@ -1995,6 +1996,11 @@ nfs4acl_type_port(enum nfs4_acl_type type, nfs4acl_port_t *port)
 		*port = NFS4ACL_PORT_XDACL;
 		return (B_TRUE);
 #endif
+#ifdef HAVE_NFS4_ACL_XACL
+	case NFS4ACL_XACL:
+		*port = NFS4ACL_PORT_XACL;
+		return (B_TRUE);
+#endif
 	default:
 		return (B_FALSE);
 	}
@@ -2024,7 +2030,7 @@ zpl_get_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type)
 		acl = ERR_PTR(-ENOMEM);
 		goto out;
 	}
-	if (port != NFS4ACL_PORT_ACL)
+	if (port != NFS4ACL_PORT_ACL && port != NFS4ACL_PORT_XACL)
 		acl->flag = vsec.vsa_aclflags & NFS4XDACL_FLAGS;
 	acl->naces = vsec.vsa_aclcnt;
 	aces = vsec.vsa_aclentp;
@@ -2196,7 +2202,7 @@ zpl_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 		return (-EOPNOTSUPP);
 	if (acl->naces > MAX_ACL_ENTRIES)
 		return (-E2BIG);
-	if (port != NFS4ACL_PORT_ACL) {
+	if (port != NFS4ACL_PORT_ACL && port != NFS4ACL_PORT_XACL) {
 		if (acl->flag & ~NFS4XDACL_FLAGS)
 			return (-EINVAL);
 		vsec.vsa_aclflags = acl->flag;
