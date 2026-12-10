@@ -44,7 +44,7 @@ function RunAs($user, $cmd) {
     $script:n++
     $bat = "C:\w3\t$($script:n).cmd"
     $out = "C:\w3\t$($script:n).txt"
-    Set-Content -Path $bat -Encoding ascii -Value "@echo off`r`n$cmd > `"$out`" 2>&1`r`necho rc=%ERRORLEVEL% >> `"$out`""
+    Set-Content -Path $bat -Encoding ascii -Value "@echo off`r`n($cmd) > `"$out`" 2>&1`r`necho rc=%ERRORLEVEL% >> `"$out`""
     $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", $sec)
     "=== [$user] $cmd"
     try {
