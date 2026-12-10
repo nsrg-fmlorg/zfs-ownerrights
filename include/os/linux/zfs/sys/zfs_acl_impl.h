@@ -46,6 +46,9 @@ void zfs_acl_free(zfs_acl_t *);
 int zfs_vsec_2_aclp(struct zfsvfs *, umode_t, vsecattr_t *, cred_t *,
     struct zfs_fuid_info **, zfs_acl_t **);
 int zfs_aclset_common(struct znode *, zfs_acl_t *, cred_t *, dmu_tx_t *);
+int zfs_aclset_chmod(struct znode *, zfs_acl_t *, cred_t *, dmu_tx_t *);
+boolean_t zfs_acl_mode_keep(struct zfsvfs *);
+uint64_t zfs_mode_keep_rwx(uint64_t, uint64_t);
 int zfs_znode_acl_version(struct znode *);
 zfs_acl_t *zfs_acl_alloc(int);
 zfs_acl_node_t *zfs_acl_node_alloc(size_t);
