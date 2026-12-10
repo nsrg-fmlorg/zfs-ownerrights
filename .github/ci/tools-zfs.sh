@@ -39,7 +39,7 @@ F1="A::OWNER_RIGHTS@:c,A:g:3000:rwaxtncy,A::2003:rtncy,A::OWNER@:rwatTnNcCy,A::E
 D1="A:fi:CREATOR_OWNER@:rwtncy,A:di:CREATOR_GROUP@:rtncy,A:fd:OWNER_RIGHTS@:c,A::OWNER@:$FULL,A::EVERYONE@:rxtncy"
 F0="A:g:3000:rwaxtncy,A::OWNER@:rwatTnNcCy,A::EVERYONE@:rtncy"
 src() {
-	rm -rf $1/f1 $1/d1 $1/f0
+	mkdir -p $1; rm -rf $1/f1 $1/d1 $1/f0
 	echo f1 > $1/f1; chown 2001:3000 $1/f1; $XS -s "$F1" $1/f1
 	mkdir $1/d1; chown 2001:3000 $1/d1; $XS -s "$D1" $1/d1 || echo "  (CREATOR_* not taken: $?)"
 	echo f0 > $1/f0; chown 2001:3000 $1/f0; $XS -s "$F0" $1/f0
