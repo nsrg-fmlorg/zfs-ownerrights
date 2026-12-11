@@ -1538,6 +1538,21 @@ nfs4acl_port_get(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 	return (0);
 }
 
+
+/* The same entry, the INHERITED flag aside (RFC 8881 6.2.1.4.1). */
+static boolean_t
+nfs4acl_ace_same(const ace_t *a, const ace_t *b)
+{
+	return (a->a_type == b->a_type &&
+	    a->a_access_mask == b->a_access_mask && a->a_who == b->a_who &&
+	    ((a->a_flags ^ b->a_flags) & ~ACE_INHERITED_ACE) == 0);
+}
+
+/* An extended entry the port hid, standing after all it showed. */
+#define	NFS4ACL_AT_TAIL(port, ace, seen, shown)				\
+	(nfs4acl_port_hides(port, ace) && nfs4acl_ace_extended(ace) &&	\
+	(shown) != 0 && (seen) == (shown))
+
 /*
  * Set the ACL of @ip to what came through @port.  The entries the port does
  * not show stay: each as many of the other entries behind as it was, or at
@@ -1550,6 +1565,8 @@ static int
 nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
     cred_t *cr)
 {
+	int shown = 0, seen;
+	boolean_t same, between = B_FALSE;
 	vsecattr_t cur = {
 		.vsa_mask = VSA_ACE | VSA_ACECNT | VSA_ACE_ALLTYPES |
 		    VSA_ACE_ACLFLAGS
@@ -1597,6 +1614,35 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 		kept += nfs4acl_port_hides(port, &old[i]);
 
 	/*
+	 * Where the caller added or removed entries, an extended entry kept
+	 * behind as many as stood before it moves among the others, and the
+	 * ACL, evaluated entry by entry, then says something no one asked
+	 * for.  One that stood before all the others stays before all, one
+	 * after all after all.  One between them has no such place: unless
+	 * the caller wrote what it was shown, the write is refused and the
+	 * ACL left as it is (decided 2026-12-11).
+	 */
+	shown = cur.vsa_aclcnt - kept;
+	same = (vsec->vsa_aclcnt == shown);
+	for (i = 0, seen = 0; i < cur.vsa_aclcnt; i++) {
+		if (!nfs4acl_port_hides(port, &old[i])) {
+			if (same && !nfs4acl_ace_same(&old[i], &aces[seen]))
+				same = B_FALSE;
+			seen++;
+		} else if (nfs4acl_ace_extended(&old[i]) && seen != 0 &&
+		    seen != shown &&
+		    old[i].a_type <= ACE_ACCESS_DENIED_ACE_TYPE &&
+		    old[i].a_access_mask != 0) {
+			between = B_TRUE;
+		}
+	}
+	if (between && !same) {
+		kmem_free(cur.vsa_aclentp, cur.vsa_aclentsz);
+		error = -EACCES;
+		goto unmark;
+	}
+
+	/*
 	 * 8.2.3 (L4621-4626): a SETATTR of the acl sets ACL4_PROTECTED.  The
 	 * ACL is no longer the one a create made up, either.  A sacl does
 	 * not set the flags, which ZFS keeps once for the whole ACL: the
@@ -1612,14 +1658,24 @@ nfs4acl_port_set(struct inode *ip, nfs4acl_port_t port, vsecattr_t *vsec,
 	if (kept != 0) {
 		new = kmem_zalloc((vsec->vsa_aclcnt + kept) * sizeof (ace_t),
 		    KM_SLEEP);
-		for (i = 0; i < cur.vsa_aclcnt; i++) {
-			if (nfs4acl_port_hides(port, &old[i]))
+		for (i = 0, seen = 0; i < cur.vsa_aclcnt; i++) {
+			if (!nfs4acl_port_hides(port, &old[i])) {
+				seen++;
+				if (j < vsec->vsa_aclcnt)
+					new[n++] = aces[j++];
+			} else if (!NFS4ACL_AT_TAIL(port, &old[i], seen,
+			    shown)) {
 				new[n++] = old[i];
-			else if (j < vsec->vsa_aclcnt)
-				new[n++] = aces[j++];
+			}
 		}
 		while (j < vsec->vsa_aclcnt)
 			new[n++] = aces[j++];
+		for (i = 0, seen = 0; i < cur.vsa_aclcnt; i++) {
+			if (!nfs4acl_port_hides(port, &old[i]))
+				seen++;
+			else if (NFS4ACL_AT_TAIL(port, &old[i], seen, shown))
+				new[n++] = old[i];
+		}
 		if (vsec->vsa_aclentsz != 0)
 			kmem_free(aces, vsec->vsa_aclentsz);
 		vsec->vsa_aclentp = new;
