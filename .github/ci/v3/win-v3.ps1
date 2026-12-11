@@ -29,6 +29,9 @@ Set-Content "$etc\group" -Encoding ascii -Value @(
     "orusers:x:2000:m1,m2,out",
     "proj:x:3000:m1,m2",
     "solo:x:3001:m1")
+# UDP through QEMU's user network gets no answer, and a server that lists
+# NFS over UDP first in rpcbind (NetBSD's nfsd(8)) was not mounted.
+nfsadmin client config protocol=TCP 2>&1 | Out-String
 nfsadmin client stop 2>&1 | Out-String
 nfsadmin client start 2>&1 | Out-String
 nfsadmin client 2>&1 | Out-String

@@ -143,8 +143,16 @@ jobs:
         continue-on-error: true
         timeout-minutes: 60
         run: |
+          # Whether Windows asks the server (ACCESS) or decides by the mode.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q tshark >/dev/null 2>&1
+          sudo nohup timeout 3000 tcpdump -i any -nn -s 512 -w $RUNNER_TEMP/out/win-v3.pcap 'host 172.17.0.2 and port 2049' >/dev/null 2>&1 &
           : > $HOME/win/shared/go.txt
           sh .github/ci/v3/win-host.sh WAIT x x $RUNNER_TEMP/out || true
+          sleep 2; sudo pkill -INT -x tcpdump || true; sleep 2
+          sudo tshark -r $RUNNER_TEMP/out/win-v3.pcap -d tcp.port==2049,rpc -Y 'nfs' -T fields \
+            -e frame.number -e rpc.msgtyp -e rpc.auth.uid -e rpc.auth.gid -e nfs.procedure_v3 -e nfs.name -e nfs.access_check -e nfs.access_granted -e nfs.status \
+            > $RUNNER_TEMP/out/win-v3-nfs.txt 2>&1 || true
+          awk '{print $5}' $RUNNER_TEMP/out/win-v3-nfs.txt | sort | uniq -c
           tail -c 30000 $RUNNER_TEMP/out/win-v3.log || true
       - name: What the server holds
         if: always()
