@@ -2,11 +2,12 @@
 # Where a hidden ACE goes when an old client writes an ACL back: the 104
 # cases of xorder.py on ZFS, over NFS, with the given zfs module.
 #
-#   xorder-zfs.sh DIR BUILD MODULEDIR RULE
+#   xorder-zfs.sh DIR BUILD RULE
 #
-# RULE is what the module is expected to do: k (before 2026-12-11) or b.
+# RULE is what nfsd is set to: k, as before 2026-12-11 (nfsd's
+# keep_hidden_in_place=N leaves it to ZFS), or b (Y, the default).
 set -u
-B=$1; Z=$2; M=$3; RULE=$4
+B=$1; Z=$2; RULE=$3; M=$Z/module
 cd $Z
 . .github/ci/ownerrights-lib.sh
 mkdir -p /run/nubin
@@ -29,6 +30,8 @@ grep -q '^o0:' /run/or.passwd || echo 'o0:x:2000:3000::/run:/bin/sh' >> /run/or.
 sed 's/^proj:x:3000:m1,m2.*/proj:x:3000:m1,m2,o0/' /run/or.group > /run/or.group.new
 cat /run/or.group.new > /run/or.group
 echo 0x800 > /sys/module/nfsd/parameters/exchid_extwho
+[ $RULE = k ] && echo N > /sys/module/nfsd/parameters/keep_hidden_in_place
+echo "keep_hidden_in_place=$(cat /sys/module/nfsd/parameters/keep_hidden_in_place)"
 nfsd_up $B $B/tank/x 1
 cp .github/ci/xorder.py .pynfs/nfs4.1/
 (cd .pynfs/nfs4.1 && timeout 1800 python3 xorder.py tank/x $RULE 0x800) > $B/xorder.txt 2>&1

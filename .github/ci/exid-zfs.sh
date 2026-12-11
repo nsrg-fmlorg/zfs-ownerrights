@@ -81,8 +81,7 @@ want "the owner's ACL by the old port" "$(nz $R)" refused
 as m1 "$XS -s A::OWNER@:rwatTnNcCy $d/f"
 want "the owner's ACL by the xdacl" "$(nz $R)" refused
 as root "nfs4_setfacl -s A::EVERYONE@:r $d/f"
-# The inherited entry stands between the others: decided 2026-12-11 (b).
-want "root replaces the ACL by the old port: refused" "$(nz $R)" refused
+want "root replaces the ACL by the old port" "$(nz $R)" 0
 want "and the entry stays" "$(full $d/f | count)" 1
 as m1 "chmod 600 $d/f"; want "the owner's chmod after that" "$(nz $R)" refused
 
