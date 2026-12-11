@@ -12,6 +12,8 @@ jobs:
       LINUX_REF: acl-ownerrights-73-exid1
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
       - name: Packages
         run: |
           sudo apt-get update -qq
@@ -101,6 +103,28 @@ jobs:
             tee $RUNNER_TEMP/out/xdacl-nfs.log
           grep -q 'PASS:' $RUNNER_TEMP/out/xdacl-nfs.log
           ! grep -q 'FAIL:' $RUNNER_TEMP/out/xdacl-nfs.log
+      # Where a hidden ACE goes when an old client writes: xorder.py's 104
+      # cases with the module before the fix of 2026-12-11 and with it.
+      - name: The hidden ACE's place, before and after
+        if: always()
+        timeout-minutes: 40
+        run: |
+          fix=$(git log --format=%H -1 --grep='keep an extended ACE at the head or the tail')
+          echo "fix $fix"
+          git worktree add -q $RUNNER_TEMP/zb $fix^
+          (cd $RUNNER_TEMP/zb && git log -1 --format='%H %s' && ./autogen.sh >/dev/null 2>&1 &&
+            ./configure --enable-debug --with-config=all --with-linux=$HOME/linux \
+              --with-linux-obj=$HOME/linux > configure.log && make -s -j$(nproc) > build.log 2>&1) ||
+            { echo "FAIL: the module before the fix"; exit 1; }
+          cd $HOME/linux
+          for r in "$RUNNER_TEMP/zb/module k" "$GITHUB_WORKSPACE/module b"; do
+            set -- $r
+            vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
+              --exec "sh $GITHUB_WORKSPACE/.github/ci/xorder-zfs.sh /run/xo $GITHUB_WORKSPACE $1 $2" 2>&1 |
+              tee $RUNNER_TEMP/out/xorder-$2.log
+          done
+          grep -q 'PASS: xorder rule k' $RUNNER_TEMP/out/xorder-k.log
+          grep -q 'PASS: xorder rule b' $RUNNER_TEMP/out/xorder-b.log
       # draft-ietf-nfsv4-acls-update-06: ZFS by itself, then nfsd with pynfs
       # and the kernel's own client.  d6u is a user with no group of its
       # name, for the user that bears ACE4_IDENTIFIER_GROUP.
