@@ -61,7 +61,7 @@ N1=$(said tank/t)
 echo a > $T/t/f; nfs4_setfacl -s "$A1,$A3" $T/t/f
 nfs4_setfacl -a A::2003:r $T/t/f
 want "nothing is said where nothing was kept" "$(($(said tank/t) - N1))" 0
-$XS -s "$(shape mid)" $T/t/f; nfs4_setfacl -a A::2003:r $T/t/f
+$XS -s "$(shape first)" $T/t/f; nfs4_setfacl -a A::2003:r $T/t/f
 nfs4_setfacl -a A::2003:w $T/t/f
 want "and once for another dataset" "$(($(said tank/t) - N1))" 1
 
@@ -81,7 +81,8 @@ want "the owner's ACL by the old port" "$(nz $R)" refused
 as m1 "$XS -s A::OWNER@:rwatTnNcCy $d/f"
 want "the owner's ACL by the xdacl" "$(nz $R)" refused
 as root "nfs4_setfacl -s A::EVERYONE@:r $d/f"
-want "root replaces the ACL by the old port" "$(nz $R)" 0
+# The inherited entry stands between the others: decided 2026-12-11 (b).
+want "root replaces the ACL by the old port: refused" "$(nz $R)" refused
 want "and the entry stays" "$(full $d/f | count)" 1
 as m1 "chmod 600 $d/f"; want "the owner's chmod after that" "$(nz $R)" refused
 
