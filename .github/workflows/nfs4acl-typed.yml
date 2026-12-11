@@ -96,6 +96,8 @@ jobs:
           ls $GITHUB_WORKSPACE/.nfsutils/usr/sbin | tr '\n' ' '
       - name: The old and new views, by the EXCHANGE_ID flag
         if: always()
+        # Its own limit, so that the job goes on to keep the logs.
+        timeout-minutes: 50
         run: |
           cd $HOME/linux
           vng --run . --user root --cpus 4 --memory 6G --rwdir /tmp --rwdir $GITHUB_WORKSPACE \
